@@ -36,7 +36,11 @@ FADE_S = 0.02
 TRIES = 3          # sings of a phrase before an octave slip is kept
 RELEASE_S = 0.05   # a split phrase's release after its last note
 ONSET_S = (0.08, 0.02)  # the next phrase fades in over this window before its first note
-LEAD_GATE_S = (0.04, 0.01)  # any other phrase: silent until 40 ms before its first consonant, faded in by 10 ms before
+# Any other phrase: silent until 240 ms before its first consonant, faded in by 220 ms before.
+# SoulX sings an opening stop well ahead of where it's placed: the K of "Claude" came
+# 210 ms early, and a gate at 40 ms left "aud" (Whisper: "What is AI"; at 240, "God is AI")
+LEAD_GATE_S = (0.24, 0.22)
+CLICK_S = 0.05  # ...but never before this far into the phrase's audio, past the hand-over click (its first 15 ms there)
 CONFIG = 'soulxsinger/config/soulxsinger.yaml'
 MODEL = 'pretrained_models/SoulX-Singer/model.pt'
 PHONESET = 'soulxsinger/utils/phoneme/phone_set.json'
@@ -80,6 +84,8 @@ def main(jobs_path):
                     gate = ONSET_S if joined else LEAD_GATE_S
                     a = int((seg['content'][0] / 1000 - gate[0]) * sr) - start
                     b = int((seg['content'][0] / 1000 - gate[1]) * sr) - start
+                    if not joined:
+                        a, b = max(a, int(CLICK_S * sr)), max(b, int(CLICK_S * sr))
                     a, b = max(0, a), max(0, min(n, b))
                     audio[:a] = 0
                     audio[a:b] *= np.linspace(0, 1, b - a, dtype=np.float32)

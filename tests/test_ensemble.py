@@ -77,6 +77,6 @@ def test_the_audience_hears_the_end_where_the_piece_fell_apart():
     music = np.zeros((int(20 * sr), 2))
     music[:int((LEAD_IN + 9.0) * sr)] = 0.3                                  # it stops 9 s into the score
     phrases = [[0.0, 7.5], [8.0, 15.5], [16.0, 19.0]]
-    heard = finish.heard_phrases(music, phrases, {'choir': [{'fall': 8.5, 'final': True}]})
+    heard = finish.heard_phrases(music, phrases, {'choir': [{'fall': 8.5, 'final': True}]}, LEAD_IN)
     assert len(heard) == 2 and abs(heard[-1][1] - (9.0 + finish.UNSURE_S)) < 0.1
-    assert finish.heard_phrases(music, phrases, {'choir': []}) == phrases     # a piece that ends, ends as written
+    assert finish.heard_phrases(music, phrases, {'choir': []}, LEAD_IN) == phrases     # a piece that ends, ends as written

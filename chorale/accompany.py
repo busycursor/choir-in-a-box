@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from chorale.timing import TempoMap
-from chorale.sing_parts import LEAD_IN
+from chorale.sing_parts import lead_in
 
 
 @dataclass(frozen=True)
@@ -23,7 +23,8 @@ class Note:
 def clock(parts: dict):
     """(start, end) in render seconds for a span of score quarters."""
     tm = TempoMap.from_json(parts['timing'])
-    return lambda a, b: (LEAD_IN + tm.start(a), LEAD_IN + tm.end(b))
+    at = lead_in(parts)
+    return lambda a, b: (at + tm.start(a), at + tm.end(b))
 
 
 def score_notes(parts: dict, name: str) -> list[Note]:
@@ -198,7 +199,7 @@ def doubling(parts: dict, seed: int = 0, skill: float = 1.0) -> list[Note]:
     scale, _ = realize.key_info(parts)
     sung = [p for p in parts.get('sung', parts['events']) if p in parts['events']]
     bass_onsets = sorted({n.start for n in score_notes(parts, sung[-1])})
-    phrases = [(LEAD_IN + a, LEAD_IN + b) for a, b in parts.get('phrases', [])] or [(0.0, 1e9)]
+    phrases = [(lead_in(parts) + a, lead_in(parts) + b) for a, b in parts.get('phrases', [])] or [(0.0, 1e9)]
     fermata_starts = {round(at_q, 3) for at_q in (clock(parts)(q, q)[0] for q in parts.get('fermatas_q', []))}
     last_end = max(n.end for name in sung for n in score_notes(parts, name))
 
@@ -289,7 +290,7 @@ def organ_notes(parts: dict, seed: int = 0, score_key: str | None = None, skill:
     """The organ continuo through its registration plan: each note's voice says
     which registration it sounds with ('manual:chorale')."""
     regs, voices = organ_plan(parts, seed)
-    ends = [LEAD_IN + TempoMap.from_json(parts['timing']).end(q) for q in parts.get('fermatas_q', [])] or [1e9]
+    ends = [lead_in(parts) + TempoMap.from_json(parts['timing']).end(q) for q in parts.get('fermatas_q', [])] or [1e9]
     phrase_of = lambda t: next((k for k, e in enumerate(ends) if t < e - 0.05), len(ends) - 1)
     three = continuo(parts, 'organ', seed, score_key)
     four = continuo(parts, 'organ', seed, score_key, voices=FULL_VOICES) if FULL_VOICES in voices else three
@@ -346,7 +347,7 @@ def render(parts: dict, instrument: str, style: str | None = None, registration:
     events (ensemble.py): how it plays with the choir when one of them falls apart."""
     from chorale import organ, room, sampler, skill as playing
     notes = notes_for(parts, instrument, style, seed, score_key, skill)
-    phrases = [(LEAD_IN + a, LEAD_IN + b) for a, b in parts.get('phrases', [])]
+    phrases = [(lead_in(parts) + a, lead_in(parts) + b) for a, b in parts.get('phrases', [])]
     notes = playing.perform(notes, skill, seed, realize_scale(parts, score_key), phrases, events)
     if instrument == 'organ':
         if registration:   # one registration throughout

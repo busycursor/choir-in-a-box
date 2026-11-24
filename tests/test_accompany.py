@@ -12,7 +12,9 @@ def parts(tmp_path_factory):
     from music21 import corpus
     path = tmp_path_factory.mktemp('score') / 'bwv14.5.musicxml'
     corpus.parse('bach/bwv14.5').write('musicxml', fp=str(path))
-    return pipeline.build_parts(path, tmp_path_factory.mktemp('parts') / 'parts.json', bpm=72)
+    parts = pipeline.build_parts(path, tmp_path_factory.mktemp('parts') / 'parts.json', bpm=72)
+    parts['lead_in'] = LEAD_IN   # as singing records it
+    return parts
 
 
 def onsets_as_sung(parts, part):

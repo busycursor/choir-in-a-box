@@ -133,7 +133,7 @@ def mangle(segments: list[dict], skill: float, seed: int, scale: list[int]) -> l
 
 # --- timing: a singer's phrases moved, cut and dropped before they're sung ---
 
-RUN_UP = 0.4    # a phrase's silent lead-in (sing_parts.RUN_UP): a late entry gets its own
+RUN_UP = 0.7    # a phrase's silent lead-in (sing_parts.RUN_UP): a late entry gets its own
 TAIL = 0.15     # and its padding after the last note (sing_parts.PAD)
 FRAME = 0.02    # SoulX's pitch-curve frame (hop 480 at 24 kHz)
 

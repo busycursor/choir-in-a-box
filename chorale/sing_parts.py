@@ -57,13 +57,21 @@ def arpabet(ipa: str) -> str:
     return 'en_' + '-'.join(out)
 
 PAD = 0.15        # silence after each phrase
-RUN_UP = 0.4      # silence before each phrase: SoulX sometimes bursts in the first frames it generates
-                  # (the hand-over from the voice prompt), so the singing starts well after them
+RUN_UP = 0.7      # silence before each phrase: SoulX sometimes bursts in the first frames it generates
+                  # (the hand-over from the voice prompt), so the singing starts well after them. At 0.4
+                  # the burst (up to 280 ms long) ran into an opening consonant sung 200 ms early, and
+                  # no gate could keep the K of "Claude" without a beep from the alto and tenor
 SPLIT_REST = 0.4  # a rest at least this long ends a phrase
 PICKUP, PICKUP_HEAD = 0.4, 0.5  # a segment opening on a note shorter than PICKUP gets up to PICKUP_HEAD of lead-in
 GHOST = 0.3  # ...in which it sings a muted copy of that note first
 CONS_S, MAX_LEAD = 0.05, 0.12  # each opening consonant starts this much before its note, at most MAX_LEAD
-LEAD_IN = 0.5  # the score starts this far into the audio, so a part opening on the first beat gets its lead-in too
+LEAD_IN = 0.8  # the score starts this far into the audio, so a part opening on the first beat gets its lead-in too
+OLD_LEAD_IN = 0.5  # what it was before renders recorded theirs in parts.json
+
+
+def lead_in(parts: dict) -> float:
+    """Where a render's score starts in its audio: what it was sung with."""
+    return parts.get('lead_in', OLD_LEAD_IN)
 MAX_PHRASE = 12.0  # a longer phrase splits at the next word, pinned there too (a seam: a last resort)
 
 def syllable_phonemes(ipa: str, k: int, n: int) -> str:
@@ -195,6 +203,9 @@ if __name__ == '__main__':
         if a.startswith('--cons-lead='): CONS_S = float(a.split('=')[1])
     parts_json, out_dir, specs = sys.argv[1], sys.argv[2], [a for a in sys.argv[3:] if not a.startswith('--')]
     data = json.load(open(parts_json))
+    if data.get('lead_in') != LEAD_IN:   # the mix reads it back, so a remix lines up with what was sung
+        data['lead_in'] = LEAD_IN
+        json.dump(data, open(parts_json, 'w'), ensure_ascii=False)
     out_dir = os.path.abspath(out_dir)
     import choir_skill  # (this folder: run as a script)
     scale = choir_skill.scale_of(data['parts'])

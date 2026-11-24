@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from chorale import choir_skill, pipeline
-from chorale.sing_parts import target
+from chorale.sing_parts import LEAD_IN, target
 
 
 @pytest.fixture(scope='module')
@@ -114,7 +114,7 @@ def sounding(segs, t):
 
 
 def test_after_a_collapse_one_part_finds_the_entrance_first(parts):
-    offset = 0.5
+    offset = LEAD_IN
     phrases = [(a + offset, b + offset) for a, b in parts['phrases']]
     c = choir_skill.collapses(phrases, 0.1, 0, ['Soprano', 'Alto'])[0]
     sang = {p: choir_skill.collapse(sung(parts, p), p, [c], 60 / 72, np.random.default_rng(1), []) for p in ('Soprano', 'Alto')}
@@ -141,7 +141,7 @@ def test_at_skill_zero_it_falls_apart_for_good(parts):
 
 
 def test_after_falling_apart_only_brief_tries(parts):
-    offset = 0.5
+    offset = LEAD_IN
     phrases = [(a + offset, b + offset) for a, b in parts['phrases']]
     final = next(c for c in choir_skill.collapses(phrases, 0.0, 0, ['Soprano']) if c.get('final'))
     segs = choir_skill.collapse(sung(parts), 'Soprano', [final], 60 / 72, np.random.default_rng(0), [])
@@ -211,7 +211,7 @@ def test_a_try_at_an_entrance_keeps_the_entrance_note(parts):
 
 
 def test_a_try_comes_from_the_phrase_as_written(parts):
-    offset = 0.5
+    offset = LEAD_IN
     phrases = [(a + offset, b + offset) for a, b in parts['phrases']]
     segs = sung(parts)
     final = {'fall': phrases[2][0] + 1.0, 'final': True, 'cues': [phrases[3][0]], 'order': ['Soprano']}

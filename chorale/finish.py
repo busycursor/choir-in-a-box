@@ -11,7 +11,7 @@ import soundfile as sf
 
 from chorale import audience, room
 from chorale import ensemble
-from chorale.sing_parts import LEAD_IN
+from chorale.sing_parts import OLD_LEAD_IN, lead_in
 
 MP3_RATE, MP3_KBPS = 44100, 192
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,7 +75,7 @@ def accompaniment_parts(render_dir: Path, render: dict, parts: dict) -> dict:
 UNSURE_S = 1.5   # after a piece falls apart, how long the audience waits to be sure it's over
 
 
-def heard_phrases(music: np.ndarray, phrases: list, together: dict) -> list:
+def heard_phrases(music: np.ndarray, phrases: list, together: dict, at: float = OLD_LEAD_IN) -> list:
     """The phrases as the audience hears them: as written, unless the piece
     fell apart for good (choir_skill.py), when they end where the sound does,
     and a little later, while nobody's sure it's over."""
@@ -83,7 +83,7 @@ def heard_phrases(music: np.ndarray, phrases: list, together: dict) -> list:
         return phrases
     level = np.sqrt(np.convolve((music ** 2).mean(axis=1) if music.ndim == 2 else music ** 2, np.ones(1200) / 1200, mode='same'))
     loud = np.nonzero(level > level.max() * 0.05)[0]
-    end = (loud[-1] if len(loud) else len(music)) / room.SR - LEAD_IN
+    end = (loud[-1] if len(loud) else len(music)) / room.SR - at
     heard = [[a, min(b, end)] for a, b in phrases if a < end]
     heard[-1][1] = end + UNSURE_S
     return heard
@@ -101,12 +101,13 @@ def finish(render_dir: Path, venue: str = 'large_church', liveliness: float | No
     parts = json.loads((render_dir / 'parts.json').read_text())
     name, crowd = room.VENUES[venue]
     beat = 60 / parts['bpm']
+    at = lead_in(parts)
     planned = json.loads((render_dir / 'plan.json').read_text()) if (render_dir / 'plan.json').exists() else None
     playing = skill if accompaniment else None
     if planned is not None and planned.get('accompanist_skill') == playing:
         together = planned
     else:
-        together = ensemble.plan(1.0, playing, [(a + LEAD_IN, b + LEAD_IN) for a, b in parts.get('phrases') or []],
+        together = ensemble.plan(1.0, playing, [(a + at, b + at) for a, b in parts.get('phrases') or []],
                                  list(render['voices']), seed, beat, sung=(planned or {}).get('choir', []))
     extras = []
     if accompaniment:
@@ -118,7 +119,7 @@ def finish(render_dir: Path, venue: str = 'large_church', liveliness: float | No
         extras.append(accompany.render(parts, accompaniment, accompaniment_style, registration, seed, key, skill, together['accompanist']))
     for line in together['log']:
         print(f'  together: {line}')
-    music = room.mix(room.stems_of(render_dir), room.ROOMS[name], parts.get('phrases'), LEAD_IN, parts['parts'], extras=extras)
+    music = room.mix(room.stems_of(render_dir), room.ROOMS[name], parts.get('phrases'), at, parts['parts'], extras=extras)
     out = music
     if liveliness is not None:
         intro = None
@@ -130,7 +131,7 @@ def finish(render_dir: Path, venue: str = 'large_church', liveliness: float | No
                 print(f'conductor: made {intro.name}; listen, and pick it in {conductor.LINES / "picks.json"}')
         sung = float(render.get('options', {}).get('choir-skill', 1.0))
         quality = sung if playing is None else min(sung, (sung + playing) / 2)   # how it went: the choir most of all
-        out = audience.live(music, heard_phrases(music, parts.get('phrases') or [], together), LEAD_IN, audience.picks(), seed=seed,
+        out = audience.live(music, heard_phrases(music, parts.get('phrases') or [], together, at), at, audience.picks(), seed=seed,
                             liveliness=liveliness, applause_kind=applause, room_name=name, intro=intro, crowd=crowd,
                             quality=quality, fell_apart=any(c.get('final') for c in together.get('choir', [])))
     work, title, composer = title_of(render, parts)

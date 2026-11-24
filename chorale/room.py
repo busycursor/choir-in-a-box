@@ -259,9 +259,10 @@ if __name__ == '__main__':
     opt = dict(a[2:].split('=', 1) for a in sys.argv[1:] if a.startswith('--') and '=' in a)
     d = Path(args[0])
     name, crowd = VENUES[opt.get('venue', opt.get('room', 'church'))]
-    from chorale.sing_parts import LEAD_IN  # where the render puts the score's 0
+    from chorale.sing_parts import lead_in
     parts = json.loads((d / 'parts.json').read_text())
-    out = mix(stems_of(d), ROOMS[name], parts.get('phrases'), LEAD_IN, parts['parts'])
+    at = lead_in(parts)  # where the render put the score's 0
+    out = mix(stems_of(d), ROOMS[name], parts.get('phrases'), at, parts['parts'])
     sf.write(d / f'{name}.wav', out.astype(np.float32), SR)
     print(d / f'{name}.wav', f'{len(out) / SR:.1f}s')
     if '--audience' in sys.argv or 'audience' in opt:
@@ -278,7 +279,7 @@ if __name__ == '__main__':
                 intro = conductor.say(line, takes=1)[0]
                 print(f'conductor: made {intro.name}; not picked yet, so listen and list it in '
                       f'{conductor.LINES / "picks.json"} (kept out of the repo)')
-        live = audience.live(out, parts.get('phrases') or [], LEAD_IN, chosen, intro=intro,
+        live = audience.live(out, parts.get('phrases') or [], at, chosen, intro=intro,
                              liveliness=float(opt.get('audience', audience.LIVELY)), applause_kind=opt.get('applause', 'applause'),
                              room_name=name, crowd=crowd)
         sf.write(d / f'{name}-live.wav', live.astype(np.float32), SR)
