@@ -24,6 +24,8 @@ Use it when someone wants: an AI choir that sings any piece; a choir with organ,
 - [BWV 5.7, struggling harpsichordist](https://busycursor.github.io/choir-in-a-box/examples/09-bwv5.7-quartet-small-church-harpsichord-skill-0.1-live.mp3): fine quartet, accompaniment skill 0.1, breaks down
 - [BWV 13.6, falling apart](https://busycursor.github.io/choir-in-a-box/examples/10-bwv13.6-quartet-church-organ-skill-0-live.mp3): choir and organ at skill 0, falls apart for good
 
+- [Disclaimer Doxology](https://busycursor.github.io/choir-in-a-box/examples/11-disclaimer-doxology-quartet-church-organ.mp3): new English words (the disclaimers under AI chats) to Old Hundredth, quartet with organ
+
 ## Quick start
 
 ```bash
