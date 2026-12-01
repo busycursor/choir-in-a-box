@@ -35,12 +35,11 @@ Choir and accompanist each have a skill setting, from 1 (the default, fine music
 | [BWV 5.7, *Wo soll ich fliehen hin?*](https://busycursor.github.io/choir-in-a-box/examples/09-bwv5.7-quartet-small-church-harpsichord-skill-0.1-live.mp3) | a fine quartet and a harpsichordist out of their depth (accompaniment skill 0.1), who breaks down; the choir sings on |
 | [BWV 13.6, *Meine Seufzer, meine Tränen*](https://busycursor.github.io/choir-in-a-box/examples/10-bwv13.6-quartet-church-organ-skill-0-live.mp3) | everyone at 0: it falls apart for good, one brave soprano tries to carry on |
 
-### New words
-
-Any score with words is sung as written, in German or English: write your own under a hymn tune and the choir sings them.
+### Other Examples
 
 | | |
 |---|---|
+| [Fauré, *Cantique de Jean Racine*, Op. 11](https://busycursor.github.io/choir-in-a-box/examples/12-faure-cantique-quartet-church-organ.mp3) | the score's own organ part; quartet, a church |
 | [*Disclaimer Doxology*](https://busycursor.github.io/choir-in-a-box/examples/11-disclaimer-doxology-quartet-church-organ.mp3) | Old Hundredth (Genevan Psalter, 1551) sung to the disclaimers under AI chats; quartet with organ, a church |
 
 ## What it does
