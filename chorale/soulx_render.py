@@ -5,9 +5,9 @@ last note of the one before it off; here each segment fades in and out over
 a few milliseconds and overlapping audio adds. A phrase given a running start
 (sing_parts.py: a muted copy of a quick first note) is cut back to its real
 first note the same way. Where a phrase was split
-mid-line, the next one starting before this one's padding ends, this one
-releases over 50 ms from its last note's end and the next fades in just
-before its first note, so a held-over tail doesn't sound as a second note.
+mid-line, the next one starting before this one's padding ends, the two
+hand over in one 20 ms crossfade ending where the next one's first sound
+starts: one singer, so the two takes never sound together.
 Every other phrase is silent until just before its first consonant. At the
 hand-over from the voice prompt, SoulX sometimes jumps the gun and starts the
 first sound at once, ignoring the silence it was given (f8's alto sang a faint
@@ -22,8 +22,9 @@ midpoint steps (midpoint_sampler), STEPS of them unless a job says otherwise.
 Each phrase sung from the score then has its notes moved onto their beats
 (ontime.py), as tightly as the job's choir "skill" (1 unless given) asks.
 
-Run by sing_parts.py with the engine as the working directory:
+Run through soulx_link.py, with the engine as the working directory:
   python soulx_render.py <jobs.json>
+  python soulx_render.py --serve <socket> <idle seconds>   (the model kept loaded between runs)
 jobs.json: [{"prompt_wav", "prompt_meta", "target_meta", "out", "n_steps"?, "cfg"?, "seed"?, "gate"?, "tries"?, "skill"?}, ...]
 ("seed" offsets every phrase's seed; "gate": false leaves the lead-in as sung, to listen to;
 "tries": 1 keeps the first take even if it slips; "section": the part, for a singer in
@@ -55,8 +56,9 @@ class Borrowing(dict):
 
 FADE_S = 0.02
 TRIES = 3          # sings of a phrase before an octave slip is kept
-RELEASE_S = 0.05   # a split phrase's release after its last note
-ONSET_S = (0.08, 0.02)  # the next phrase fades in over this window before its first note
+HANDOVER_S = 0.02  # a phrase split mid-line hands over to the next in this long, ending as its first sound starts:
+                   # one singer, so the two takes never sound together
+ONSET_S = (0.08, 0.02)  # a running start is cut, fading in over this window before the first note
 # Any other phrase: silent until 240 ms before its first consonant, faded in by 220 ms before.
 # SoulX sings an opening stop well ahead of where it's placed: the K of "Claude" came
 # 210 ms early, and a gate at 40 ms left "aud" (Whisper: "What is AI"; at 240, "God is AI")
@@ -67,14 +69,20 @@ CONFIG = 'soulxsinger/config/soulxsinger.yaml'
 MODEL = 'pretrained_models/SoulX-Singer/model.pt'
 PHONESET = 'soulxsinger/utils/phoneme/phone_set.json'
 
-def main(jobs_path):
-    jobs = json.load(open(jobs_path))
+def load():
+    """SoulX on the GPU, with what reads its input: (model, processor, config)."""
     device = 'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu'
     config = load_config(CONFIG)
     model = build_model(model_path=MODEL, config=config, device=device)
-    sr = config.audio.sample_rate
-    processor = DataProcessor(hop_size=config.audio.hop_size, sample_rate=sr, phoneset_path=PHONESET, device=device)
+    processor = DataProcessor(hop_size=config.audio.hop_size, sample_rate=config.audio.sample_rate, phoneset_path=PHONESET, device=device)
     processor.phone2idx = Borrowing(processor.phone2idx)
+    return model, processor, config
+
+
+def main(jobs_path, loaded=None):
+    jobs = json.load(open(jobs_path))
+    model, processor, config = loaded or load()
+    sr = config.audio.sample_rate
     fade = int(FADE_S * sr)
     held = {}   # (section, phrase) -> [(out file, start sample, audio)]: left out, in case the whole section left it out
     for job in jobs:
@@ -93,8 +101,11 @@ def main(jobs_path):
                 off = [] if 'f0' in seg else pitchcheck.slips(audio, sr, seg)   # sung to a pitch curve: it goes where it's told
                 if not off: break
                 last = attempt + 1 == job.get('tries', TRIES)
+                # every take the check turns down is kept, to hear: the check can be wrong (a tracker's octave)
+                heard = job['out'][:-4] + f'-phrase{i}-take{attempt + 1}.wav'
+                sf.write(heard, audio, sr)
                 print(f'{job["out"]} phrase {i}: {", ".join(off)}' + ('; again' if not last else
-                      ('; left out (the section carries it)' if job.get('section') else '; kept')), flush=True)
+                      ('; left out (the section carries it)' if job.get('section') else '; kept')) + f' ({heard})', flush=True)
             if 'f0' not in seg:   # its notes onto their beats (a curve already sets them)
                 audio = ontime(audio, sr, [{**seg, 'time': [0, seg['time'][1] - seg['time'][0]]}], job.get('skill', 1.0))
             n = min(len(audio), len(merged) - start)
@@ -104,9 +115,10 @@ def main(jobs_path):
             audio[n - len(ramp):] *= ramp[::-1]
             if 'content' in seg:
                 prev, nxt = (segments[i - 1] if i else None), (segments[i + 1] if i + 1 < len(segments) else None)
-                joined = seg.get('ghost') or (prev and prev['time'][1] > seg['time'][0])  # split from the phrase before, or a running start to cut
+                split = bool(prev and prev['time'][1] > seg['time'][0])   # split from the phrase before
+                joined = split or seg.get('ghost')                        # ...or a running start to cut
                 if joined or job.get('gate', True):
-                    gate = ONSET_S if joined else LEAD_GATE_S
+                    gate = (HANDOVER_S, 0.0) if split else ONSET_S if joined else LEAD_GATE_S
                     a = int((seg['content'][0] / 1000 - gate[0]) * sr) - start
                     b = int((seg['content'][0] / 1000 - gate[1]) * sr) - start
                     if not joined:
@@ -114,9 +126,9 @@ def main(jobs_path):
                     a, b = max(0, a), max(0, min(n, b))
                     audio[:a] = 0
                     audio[a:b] *= np.linspace(0, 1, b - a, dtype=np.float32)
-                if nxt and nxt['time'][0] < seg['time'][1]:  # split from the phrase after
-                    a = max(0, min(n, int(seg['content'][1] / 1000 * sr) - start))
-                    b = min(n, a + int(RELEASE_S * sr))
+                if nxt and nxt['time'][0] < seg['time'][1]:  # split from the phrase after: gone as it comes in
+                    b = max(0, min(n, int(nxt['content'][0] / 1000 * sr) - start))
+                    a = max(0, b - int(HANDOVER_S * sr))
                     audio[a:b] *= np.linspace(1, 0, b - a, dtype=np.float32)
                     audio[b:] = 0
             if off and job.get('section'):   # a section singer who can't get it right sits this phrase out
@@ -144,5 +156,38 @@ def main(jobs_path):
         sf.write(out, merged, sr)
         print(f'{out} phrase {i}: the whole section left it out; kept this third take', flush=True)
 
+def serve(path, idle_s):
+    """The model loaded once, singing each jobs file sent to the socket at path (soulx_link.py), with what it
+    prints sent back; gone after idle_s seconds with nothing to sing, so it doesn't hold the GPU's memory."""
+    import contextlib, os, socket, traceback
+    loaded = load()
+    if os.path.exists(path): os.unlink(path)
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(path); server.listen(1); server.settimeout(idle_s)
+    print('ready', flush=True)
+    try:
+        while True:
+            try:
+                conn, _ = server.accept()
+            except socket.timeout:
+                break
+            with conn, conn.makefile('r') as rd, conn.makefile('w') as wr:
+                asked = rd.readline().strip()
+                if asked == '\x00quit':   # a server for newer code has started
+                    break
+                try:
+                    with contextlib.redirect_stdout(wr):
+                        main(asked, loaded)
+                    wr.write('\x00done\n')
+                except Exception:
+                    wr.write(traceback.format_exc() + '\x00failed\n')
+                wr.flush()
+    finally:
+        server.close()
+        if os.path.exists(path): os.unlink(path)
+
 if __name__ == '__main__':
-    main(sys.argv[1])
+    if sys.argv[1] == '--serve':
+        serve(sys.argv[2], float(sys.argv[3]))
+    else:
+        main(sys.argv[1])

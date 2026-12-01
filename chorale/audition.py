@@ -9,11 +9,11 @@ engine/renders/audition/<id>/<part>/<voice>.wav and an index.html to listen from
 Usage: python -m chorale.audition <ref> [--parts=Soprano,Bass] [--choir=<name>] [--steps=128]
 --choir auditions only that choir's singers, each on the part they're seated in.
 """
-import html, json, os, subprocess, sys
+import html, json, sys
 from pathlib import Path
 
 from chorale import choir, pipeline, scores, voices
-from chorale import sing_parts
+from chorale import sing_parts, soulx_link
 
 
 def first_phrase(parts: dict) -> dict:
@@ -66,9 +66,7 @@ def main(ref: str, only: list[str] | None, steps: int, choir_name: str | None = 
             rows.append((part, v, stretch, wav))
     (out / 'jobs.json').write_text(json.dumps(jobs))
     print(f'{len(jobs)} takes', flush=True)
-    subprocess.run([str(pipeline.PYTHON), str(pipeline.HERE / 'soulx_render.py'), str(out / 'jobs.json')],
-                   cwd=sing_parts.ENGINE, env={**os.environ, 'PYTHONPATH': sing_parts.ENGINE, 'PYTORCH_ENABLE_MPS_FALLBACK': '1'},
-                   check=True)
+    soulx_link.run(out / 'jobs.json')
     write_index(out, id, rows)
     return out / 'index.html'
 

@@ -1,0 +1,14 @@
+{
+ "Soprano": [
+  "cn-soprano"
+ ],
+ "Alto": [
+  "cn-alto"
+ ],
+ "Tenor": [
+  "cn-tenor"
+ ],
+ "Bass": [
+  "cn-bass"
+ ]
+}

@@ -14,7 +14,8 @@ INDEX = ROOT / 'voices'
 PROMPTS = ROOT / 'engine' / 'voices'
 MARGIN = 3
 REACH = 5
-CEILING = 77   # F5: above it SoulX can't follow these prompts (they top out at D5); every soprano sang a canon's G5s 3-5 semitones flat
+CEILING = 77   # F5: above it SoulX can't follow these prompts (they top out at D5); every soprano sang a canon's G5s 3-5
+               # semitones flat. It picks the octave where one can be picked; a line written higher is sung as written
 NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
 
 
@@ -65,10 +66,14 @@ def check_range(v: Voice, midis: list[int], ceiling: int = CEILING) -> int:
     """The octave shift (0, then -12/+12) that keeps every note within the
     voice's range; RangeError naming the notes if none does."""
     reach = REACH if v.reach is None else v.reach
-    lo, hi = v.low - reach, min(v.high + reach, ceiling)
+    lo, top = v.low - reach, v.high + reach
     notes = sorted(set(midis))
-    for shift in (0, -12, 12):
-        if all(lo <= m + shift <= hi for m in notes):
-            return shift
+    # The ceiling chooses between octaves where there's a choice (a chorale's line can move); where no octave
+    # keeps under it, the line is sung as written, as high as it goes: some voice has to sing it
+    for hi in (min(top, ceiling), top):
+        for shift in (0, -12, 12):
+            if all(lo <= m + shift <= hi for m in notes):
+                return shift
+    hi = top
     out = [note_name(m) for m in notes if not lo <= m <= hi]
     raise RangeError(f'{v.name} sings {note_name(v.low)}-{note_name(v.high)}; out of range: {" ".join(out)}')

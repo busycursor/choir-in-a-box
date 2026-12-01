@@ -81,6 +81,7 @@ def sing(ref: str, opt: dict, dry: bool, flags: frozenset = frozenset()) -> Path
 def sing_it(out, parts, cast, singers, sitting_out, id, score, bpm, opt, flags=frozenset()):
     steps = int(opt.get('steps', 128))
     cfg = float(opt['cfg']) if 'cfg' in opt else None
+    tries = int(opt['tries']) if 'tries' in opt else None
     choir_skill = float(opt.get('choir-skill', 1.0))
     seed = int(opt.get('seed', 0))
     # who falls apart where, and how the accompanist (if any) reacts: made now, as the choir sings its part of it
@@ -93,9 +94,11 @@ def sing_it(out, parts, cast, singers, sitting_out, id, score, bpm, opt, flags=f
     (out / 'plan.json').write_text(json.dumps(together, indent=1) + '\n')
     if 'guide' in flags:   # the guide choir: every part on a vowel, in seconds, to hear the arrangement first
         from chorale import guide
-        guide.write(out, json.loads((out / 'parts.json').read_text()), cast)
+        sung = {**json.loads((out / 'parts.json').read_text()), 'lead_in': LEAD_IN}   # where the score starts, as a sung render records it
+        (out / 'parts.json').write_text(json.dumps(sung, ensure_ascii=False))
+        guide.write(out, sung, cast)
     else:
-        pipeline.sing(out / 'parts.json', out, cast, steps=steps, cfg=cfg, skill=choir_skill, seed=seed, plan=out / 'plan.json')
+        pipeline.sing(out / 'parts.json', out, cast, steps=steps, cfg=cfg, skill=choir_skill, seed=seed, plan=out / 'plan.json', tries=tries)
     (out / 'render.json').write_text(json.dumps({
         'id': id, 'score': str(score.resolve().relative_to(voices.ROOT.resolve())) if score.resolve().is_relative_to(voices.ROOT.resolve()) else str(score), 'bpm': bpm, 'lang': parts['lang'], 'steps': steps, 'cfg': cfg,
         'choir': opt.get('choir', 'full'), 'voices': {p: [v.name for v in singers[p] if v.dir in dict(c)] for p, c in cast.items()},

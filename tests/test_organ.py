@@ -44,6 +44,5 @@ def test_a_coupler_adds_the_other_divisions_stops():
     notes = [Note(0.0, 0.5, 60, voice='great')]
     plain = organ.Registration(great=('Principal 8',), swell=('Oboe 8',))
     coupled = organ.Registration(great=('Principal 8',), swell=('Oboe 8',), swell_to_great=True)
-    rms = lambda y: np.sqrt(np.mean(y ** 2))
     a, b = organ.play(notes, plain), organ.play(notes, coupled)
     assert not np.allclose(a, b)          # the oboe now sounds with the principal

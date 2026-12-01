@@ -37,7 +37,7 @@ type, syllable, syllables]]}}: type 1 rest, 2 a syllable's first note, 3 it
 continues; phonemes are SoulX ARPAbet (en_...) for English, espeak-ng IPA for
 any other language. A breath is a rest whose word is "<breath>".
 """
-import json, os, re, subprocess, sys  # noqa: E401
+import json, os, re, subprocess, sys, unicodedata  # noqa: E401
 from music21 import converter, note as m21note, chord as m21chord, harmony, dynamics as m21dynamics, instrument as m21instrument, \
     expressions as m21expressions, tempo as m21tempo, articulations as m21articulations
 
@@ -138,7 +138,7 @@ SHARED_STAVES = [(re.compile(r'^(s\.?\s*a\.?|soprano\s*(and|&|/|\+)?\s*alto|wome
 def shared_events(part, top):
     """The upper (top) or lower voice's line through a shared staff, as its singer reads it: at each moment
     the highest (or lowest) note sounding, whichever of the staff's layers it's in, held until that voice's
-    next note; with the words written there."""
+    next note; with the words written there, or under the note struck with it where it has none."""
     sounding = []   # (start, end, midi, words, fermata); a tied note continues its pitch (ties joined here, not by
                     # stripTies, which on a staff of two layers joins one layer's note to the other's)
     for n in sorted(part.flatten().notes, key=lambda n: float(n.offset)):
@@ -151,8 +151,12 @@ def shared_events(part, top):
             k = next((i for i, x in enumerate(sounding) if tied and x[2] == p.midi and abs(x[1] - a) < 1e-6), None)
             if k is not None:
                 x = sounding[k]; sounding[k] = (x[0], b, x[2], x[3], x[4] or ferm)
-            elif not any(x[0] == a and x[2] == p.midi for x in sounding):   # the same note in both layers: once
-                sounding.append((a, b, p.midi, lyrics, ferm))
+            else:
+                same = next((i for i, x in enumerate(sounding) if x[0] == a and x[2] == p.midi), None)
+                if same is None:
+                    sounding.append((a, b, p.midi, lyrics, ferm))
+                elif lyrics and not sounding[same][3]:   # the same note in both layers: once, with the words either has
+                    sounding[same] = (*sounding[same][:3], lyrics, sounding[same][4])
     onsets = sorted({a for a, *_ in sounding})
     line, held = [], None   # held: the note the voice is on
     for k, t in enumerate(onsets):
@@ -163,7 +167,10 @@ def shared_events(part, top):
             o, b0, *rest = line[-1]
             line[-1] = (o, min(pick[1], nxt) - o, *rest)
             continue
-        line.append((t, min(pick[1], nxt) - t, pick[2], pick[3] if pick[0] == t else {}, pick[4]))
+        words = pick[3] if pick[0] == t else {}
+        if pick[0] == t and not words:   # the edition writes the staff's words once, under either voice: the note struck with it
+            words = next((x[3] for x in here if x[0] == t and x[3]), {})
+        line.append((t, min(pick[1], nxt) - t, pick[2], words, pick[4]))
         held = pick
     return line
 def fill_rests(own, shared):
@@ -181,14 +188,19 @@ def fill_rests(own, shared):
     if end > t + 1e-6: out.append((t, end - t, None, {}, False))
     return out
 raw = {p.partName: score_events(p) for p in score.parts if p.partName in SUNG}
+FROM_SHARED = {}   # voice -> onsets of the notes it reads from a shared staff
 for sp in score.parts:
     for pattern, (upper, lower) in SHARED_STAVES:
         if sp.partName and pattern.match(sp.partName.strip()) and sp.partName not in SUNG:
             for voice, top in ((upper, True), (lower, False)):
-                if voice in raw: raw[voice] = fill_rests(raw[voice], shared_events(sp, top))
+                if voice in raw:
+                    own = {round(e[0], 4) for e in raw[voice] if e[2] is not None}
+                    raw[voice] = fill_rests(raw[voice], shared_events(sp, top))
+                    FROM_SHARED.setdefault(voice, set()).update(round(e[0], 4) for e in raw[voice] if e[2] is not None and round(e[0], 4) not in own)
 def borrow_words(raw):
-    """A voice with notes but no words, after a rest, sings the words of a voice singing on the same beats (an
-    edition writes a homophonic passage's words once, as on the SA staff for TB), until its own words return."""
+    """A voice with notes but no words, after a rest or where it reads a shared staff, sings the words of a voice
+    singing on the same beats (an edition writes a homophonic passage's words once, as on the SA staff for TB),
+    until its own words return."""
     out = {}
     for name, evs in raw.items():
         others = {}
@@ -202,7 +214,7 @@ def borrow_words(raw):
                 borrowing = True
             elif lyr:
                 borrowing = False
-            elif borrowing and round(o, 4) in others:
+            elif (borrowing or round(o, 4) in FROM_SHARED.get(name, ())) and round(o, 4) in others:
                 lyr = others[round(o, 4)]
             filled.append((o, b, m, lyr, f))
         out[name] = filled
@@ -347,7 +359,7 @@ def phonemes(word: str) -> str:
         return SAY[word.lower()]
     if LANG != 'en':
         r = subprocess.run(['espeak-ng', '-v', ESPEAK.get(LANG, LANG), '-q', '--ipa', word], capture_output=True, text=True).stdout
-        return re.sub(r'\s', '', r)
+        return re.sub(r'\s|\([a-z]{2,3}\)', '', r)   # its "(en)...(fr)" when it switches language for a word it doesn't know
     if _cmu is None:
         import nltk
         try: _cmu = nltk.corpus.cmudict.dict()
@@ -369,16 +381,67 @@ def phonemes(word: str) -> str:
     to_check[w] = 'guessed: ' + ' '.join(guess)
     return 'en_' + '-'.join(guess)
 
+def line_ipa(texts: list[str]) -> list[str] | None:
+    """A line's words' IPA from espeak-ng given the whole line, or None where it can't be dealt back a word each
+    (English, which reads words from its dictionary; a word the song's .say file spells; espeak merging or
+    splitting words). A liaison consonant espeak hangs on a word ("le-z") starts the next one, as it's sung."""
+    if LANG == 'en' or not texts or any(t.lower() in SAY for t in texts):
+        return None
+    r = subprocess.run(['espeak-ng', '-v', ESPEAK.get(LANG, LANG), '-q', '--ipa', ' '.join(texts)], capture_output=True, text=True).stdout
+    toks = re.sub(r'\([a-z]{2,3}\)', '', r).split()
+    counts = [len(t.split()) for t in texts]
+    if len(toks) != sum(counts):
+        return None
+    for i, tok in enumerate(toks):
+        m = re.search(r'-([^-ˈˌ]+)$', tok)
+        if m and i + 1 < len(toks):
+            toks[i], toks[i + 1] = tok[:m.start()], m.group(1) + toks[i + 1]
+        toks[i] = toks[i].replace('-', '')
+    out, k = [], 0
+    for c in counts:
+        out.append(''.join(toks[k:k + c])); k += c
+    return out
+
+def sung_e(word: str, ipa: str, notes: int, syllables: list[str] | None = None) -> str:
+    """French sings a mute e that speech drops, where the music gives it a note: "â-me", "lan-guis-san-te",
+    "main-te-nant". espeak's spoken IPA has a vowel too few for the syllables the score sets, so each e is put
+    back: inside the word, a syllable spelled consonants + e sings ə after its first consonant; at the end, the
+    word's last e."""
+    if LANG != 'fr' or notes < 2:
+        return ipa
+    from sing_parts import arpabet, _vowel_at
+    count = lambda x: sum(p[-1:].isdigit() for p in arpabet(x)[3:].split('-'))
+    for k, syl in enumerate((syllables or [])[1:-1], 1):   # middle syllables, in order
+        if count(ipa) >= notes or not re.fullmatch(r"[^aeiouyàâäéèêëîïôöûùüœæ\W]+e", syl.lower().strip("-' ")):
+            continue
+        seen, i = 0, 0   # past the vowel of every syllable before this one, then its opening consonant
+        while i < len(ipa) and seen < k:
+            if _vowel_at(ipa, i):
+                seen += 1
+                i += 1
+                while i < len(ipa) and (unicodedata.combining(ipa[i]) or ipa[i] in 'ː' or _vowel_at(ipa, i)):
+                    i += 1
+            else:
+                i += 1
+        while i < len(ipa) and ipa[i] in 'ˈˌ':
+            i += 1
+        if i < len(ipa):
+            ipa = ipa[:i + 1] + 'ə' + ipa[i + 1:]
+    if count(ipa) == notes - 1 and re.search(r'(e|es|ent)$', word.lower()):
+        ipa += 'ə'
+    return ipa
+
 def lyric_of(evs):
     """A part's words: each syllable onset -> word id and which syllable it is,
     and which words end a line of the lyric"""
-    word_at, syl_at, words, cur, line_ends = {}, {}, [], [], set()
+    word_at, syl_at, words, cur, line_ends, spelled = {}, {}, [], [], set(), []
     def flush():
         if not cur: return
         text = ''.join(t for _, t in cur)
-        clean = re.sub(r"[^\wäöüÄÖÜß']", '', text)
+        clean = re.sub(r"[^\wäöüÄÖÜß' ]", '', text).strip()   # an elision ("ble à" on one note) keeps its space: two words
         if re.search(r"[,.;:!?]['\"’”)]*$", text): line_ends.add(len(words))
-        words.append((clean, phonemes(clean), len(cur)))
+        words.append((clean, None, len(cur)))
+        spelled.append([t for _, t in cur])
         for k, (off, _) in enumerate(cur):
             word_at[off] = len(words) - 1
             syl_at[off] = k
@@ -386,8 +449,23 @@ def lyric_of(evs):
     for off, beats, midi, text, syl, ferm in evs:
         if midi is None or text is None: continue
         cur.append((off, text.strip()))
-        if syl in (None, 'single', 'end'): flush()
+        # a syllable written with its hyphen ("Sau-", "somm-") goes on into the next, whatever it's marked: editions
+        # often mark one "single" (a word of its own) or "end"
+        if syl in (None, 'single', 'end') and not text.strip().endswith('-'): flush()
     flush()
+    # Each line of the lyric pronounced as it's sung, a sentence at a time: its liaisons ("les yeux", lé-zyeu),
+    # elisions and words run together; a word on its own where the line can't be dealt back word for word
+    start = 0
+    for end in sorted(line_ends | {len(words) - 1}):
+        span = range(start, end + 1)
+        said = line_ipa([words[i][0] for i in span])
+        if said is None:
+            if LANG != 'en' and len(span) > 1:
+                print(f'pronounced word by word (no liaisons): {" ".join(words[i][0] for i in span)}', file=sys.stderr)
+            said = [phonemes(words[i][0]) for i in span]
+        for i, ipa in zip(span, said):
+            words[i] = (words[i][0], sung_e(words[i][0], ipa, words[i][2], spelled[i]), words[i][2])
+        start = end + 1
     return words, word_at, syl_at, line_ends, sorted(word_at)
 
 # A chorale lays the text part's words on every part; a cast each sings their own
@@ -422,7 +500,7 @@ for b in phrase_ends:
     phrases.append([round(tm.start(begin), 3), round(tm.end(b), 3)])
     begin = b
 
-result = {}
+result, line_starts = {}, {}
 for pname, evs in parts.items():
     if OWN: words, word_at, syl_at, line_ends, onsets = lyric_of(evs)
     notes, pending, last = [], list(breaths), None  # last: (word id, syllable) being sung
@@ -453,6 +531,14 @@ for pname, evs in parts.items():
                     notes.append(note(midi, tm.end(b) - tm.start(a), last[0], last[1], 2))
                 else:
                     notes.append([None, tm.end(b) - tm.start(a), None, None, 1, None, None])
+    # The notes that start a line of the lyric (after a word with punctuation): where a long phrase is split
+    # for singing (sing_parts.target), as a singer would breathe there
+    starts, before = [], None
+    for i, row in enumerate(notes):
+        if row[0] is None or i not in wid: continue
+        if row[4] == 2 and not row[5] and before is not None and before != wid[i] and before in line_ends:
+            starts.append(row)
+        before = wid[i]
     # Breaths at line ends: the word's last note, held, gives up its tail
     sec_beat = 60 / BPM
     for i in range(len(notes) - 1, -1, -1):
@@ -466,7 +552,8 @@ for pname, evs in parts.items():
         row[1] -= take
         notes.insert(i + 1, [None, take, '<breath>', None, 1, None, None])
     result[pname] = notes
-json.dump({'title': TITLE, 'composer': COMPOSER, 'bpm': BPM, 'lang': LANG, 'timing': tm.to_json(), 'phrases': phrases,
+    line_starts[pname] = [k for k, row in enumerate(notes) if any(row is r for r in starts)]
+json.dump({'title': TITLE, 'composer': COMPOSER, 'bpm': BPM, 'lang': LANG, 'timing': tm.to_json(), 'phrases': phrases, 'line_starts': line_starts,
            'sung': SUNG, 'events': EVENTS, 'written': {n: [[o, b, m, d, a or ''] for o, b, m, d, a, *_ in evs if m is not None] for n, evs in WRITTEN.items()}, 'marks': MARKS,
            'pedal': PEDAL, 'figures': FIGURES, 'fermatas_q': FERMATA_Q, 'parts': result},
           open(out, 'w'), ensure_ascii=False, indent=1)

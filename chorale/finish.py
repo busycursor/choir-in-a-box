@@ -88,6 +88,23 @@ def heard_phrases(music: np.ndarray, phrases: list, together: dict, at: float = 
     return heard
 
 
+def played(render_dir: Path, render, *args):
+    """The accompaniment render(*args) plays, kept in the render's folder: a remix with the same score, options,
+    player's plan and code plays it back rather than playing it again (an organ is every pipe synthesized)."""
+    import hashlib, pickle
+    code = b''.join(f.read_bytes() for f in sorted(Path(__file__).parent.glob('*.py')))
+    key = hashlib.sha256(code + json.dumps(args, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    kept = render_dir / f'accompaniment-{key}.pkl'
+    if kept.exists():
+        print(f'  accompaniment: as played before ({kept.name})')
+        return pickle.loads(kept.read_bytes())
+    out = render(*args)
+    for old in render_dir.glob('accompaniment-*.pkl'):
+        old.unlink()
+    kept.write_bytes(pickle.dumps(out))
+    return out
+
+
 def finish(render_dir: Path, venue: str = 'large_church', liveliness: float | None = None, applause: str = 'applause',
            conductor_line: str | None = None, seed: int = 0, accompaniment: str | None = None,
            accompaniment_style: str | None = None, registration: str | None = None, skill: float = 1.0,
@@ -116,7 +133,8 @@ def finish(render_dir: Path, venue: str = 'large_church', liveliness: float | No
         key = None
         if str(render.get('score', '')).endswith('.json'):
             key = json.loads(score_of(render).read_text()).get('key')
-        extras.append(accompany.render(parts, accompaniment, accompaniment_style, registration, seed, key, skill, together['accompanist'], organ_style))
+        extras.append(played(render_dir, accompany.render, parts, accompaniment, accompaniment_style, registration, seed, key, skill,
+                             together['accompanist'], organ_style))
     for line in together['log']:
         print(f'  together: {line}')
     from chorale import expression

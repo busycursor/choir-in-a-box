@@ -129,7 +129,8 @@ def balanced(stems: list[tuple[np.ndarray, Seat, str]]) -> list[tuple[np.ndarray
     for part, takes in parts.items():
         n = max(len(t) for t in takes)
         together = sum(np.pad(t, (0, n - len(t))) for t in takes)
-        gain[part] = 10 ** ((LUFS - loudness(together) + BALANCE.get(part, 0.0)) / 20)
+        level = loudness(together)   # a part that sang nothing is silent: -inf, left as it is
+        gain[part] = 10 ** ((LUFS - level + BALANCE.get(part, 0.0)) / 20) if np.isfinite(level) else 1.0
     return [(audio * gain[part], seat) for audio, seat, part in stems]
 
 

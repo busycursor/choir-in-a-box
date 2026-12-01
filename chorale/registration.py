@@ -87,6 +87,10 @@ BOX = {'french_romantic': True, 'baroque': False}     # whether the style plays 
 FOOT_STEPS = {'french_romantic': {('fr_recit', 'fr_fonds8'), ('fr_fonds8', 'fr_fonds84'), ('fr_fonds84', 'fr_grandchoeur')}}
 HAND_GAP = {'french_romantic': 0.15, 'baroque': 0.35}  # seconds free of the manuals a hand change needs
 BOX_SHUT, BOX_OPEN = 0.1, 1.0
+# The box plays the written dynamic itself, whatever stops are drawn: nearly shut at ppp, open by f (the stops set the
+# colour, the box the loudness, as a French organist uses it; scaled to a registration's own range, a pp left it
+# three-quarters open and the organ's ppp came out as loud as its f)
+BOX_LEVELS = (expression.LEVEL['ppp'], expression.LEVEL['f'])
 BOX_SPEED = 1.5        # of the box's travel a second, at most: a foot, not a switch
 # The right foot works the box; while it's needed on the pedals (a line the left foot can't take alone, by
 # performer.py's feet) the box stays where it is
@@ -268,8 +272,7 @@ def plan(notes: list, parts: dict, staves: list[str], seed: int = 0, skill: floa
         want = []
         for t in grid:
             k = steps.get(next((o for o in reversed(onsets) if o <= t + 1e-6), onsets[0]), 0) if onsets else 0
-            lo, hi = ladder[k].range
-            want.append(float(np.interp(level(t), [lo, hi], [BOX_SHUT, BOX_OPEN])))
+            want.append(float(np.interp(level(t), BOX_LEVELS, [BOX_SHUT, BOX_OPEN])))
         busy = right_foot_busy(out, grid, skill)
         opening, o = [], want[0]
         for w, b in zip(want, busy):   # a foot on the pedal: it moves at most BOX_SPEED a second, and only when free

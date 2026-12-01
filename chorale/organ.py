@@ -111,7 +111,7 @@ PEDAL = {
     'Choralbass 4': Stop('Choralbass 4', 'principal', (4,), -8),
     'Posaune 16': Stop('Posaune 16', 'trumpet', (16,), -3),
     'Soubasse 16': Stop('Soubasse 16', 'gedackt', (16,), 0),
-    'Bourdon doux 16': Stop('Bourdon doux 16', 'gedackt', (16,), -11),   # the soft 16' that sits under a pp
+    'Bourdon doux 16': Stop('Bourdon doux 16', 'gedackt', (16,), -20),   # the soft 16' that sits under a pp, the Récit's box shut
     'Flûte 8': Stop('Flûte 8', 'flute', (8,), -4),
     'Basse 8': Stop('Basse 8', 'principal', (8,), -5),
     'Bombarde 16': Stop('Bombarde 16', 'trumpet', (16,), -3),
@@ -226,6 +226,9 @@ def pipe(stop: Stop, midi: int, dur: float, seed: int, tremulant: bool = False, 
 # first-order filter cornered near 160 Hz; the sound jumps most in the first bit of opening; a wooden box is never
 # silent (Pykett, "Swell boxes and swell pedals", colinpykett.org.uk). Open, it's out of the way.
 BOX_CORNER = (160, 20000)   # Hz, shut and open
+BOX_LOSS_DB = 15            # and quieter all through, shut, along the same curve: the shutters stop sound at every pitch, not
+                            # only the treble (with the low-pass alone, shutting a soft chord took 2 dB off it, and a ppp
+                            # came out as loud as an f)
 BOX_BLOCK = 256             # samples per step as the shutters move
 BOX_ROOM = (0.0031, 0.0047, 0.08)   # the enclosure's own reflections (seconds, seconds, level shut): boxed in, faintly
                                     # (louder, shut, their comb filtering whooshes like a phaser)
@@ -247,6 +250,7 @@ def swell_box(x: np.ndarray, opening) -> np.ndarray:
         if zi is None:
             zi = np.zeros((sos.shape[0], 2) + x.shape[1:])
         out[i:i + BOX_BLOCK], zi = sosfilt(sos, x[i:i + BOX_BLOCK], axis=0, zi=zi)
+    out *= (10 ** (-BOX_LOSS_DB * (1 - np.sqrt(o)) / 20))[:, None] if x.ndim == 2 else 10 ** (-BOX_LOSS_DB * (1 - np.sqrt(o)) / 20)
     shut = (1 - o)[:, None] if x.ndim == 2 else 1 - o
     d1, d2, level = int(BOX_ROOM[0] * SR), int(BOX_ROOM[1] * SR), BOX_ROOM[2]
     room = np.zeros_like(out)

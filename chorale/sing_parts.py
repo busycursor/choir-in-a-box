@@ -22,12 +22,12 @@ each singer's own faults, all sung. Below 0.6 every singer is sung twice: a
 first take (<name>-take.wav) for its natural pitch curve, then that curve
 with the faults drawn in, sung again in SoulX's melody mode.
 """
-import json, os, subprocess, sys
+import json, os, sys
 import numpy as np, soundfile as sf
 
 ENGINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'engine', 'soulx')  # the SoulX checkout, venv and model
 
-# IPA (espeak-ng's, any language) -> ARPAbet, longest match first; vowels take stress, set by ˈ/ˌ.
+# IPA (espeak-ng's, any language) -> ARPAbet, longest match first; every vowel stressed (sung full) but the schwa, ˌ secondary.
 # A sound English lacks takes the nearest English one; marks it doesn't know (length, nasal tilde) are skipped.
 VOWELS = [('aɪ', 'AY'), ('aʊ', 'AW'), ('ɔʏ', 'OY'), ('ɔø', 'OY'), ('ɔy', 'OY'),
           ('aː', 'AA'), ('a', 'AA'), ('ɛː', 'EH'), ('ɛ', 'EH'), ('eː', 'EY'), ('e', 'EY'),
@@ -40,15 +40,15 @@ CONS = [('tʃ', 'CH'), ('dʒ', 'JH'), ('ts', 'T S'), ('pf', 'P F'), ('ç', 'SH')
         ('ʁ', 'R'), ('ɾ', 'R'), ('r', 'R'), ('ʀ', 'R'), ('ŋ', 'NG'), ('ʃ', 'SH'), ('ʒ', 'ZH'),
         ('b', 'B'), ('d', 'D'), ('ɡ', 'G'), ('g', 'G'), ('p', 'P'), ('t', 'T'), ('k', 'K'),
         ('f', 'F'), ('v', 'V'), ('s', 'S'), ('z', 'Z'), ('h', 'HH'), ('j', 'Y'),
-        ('l', 'L'), ('m', 'M'), ('n', 'N'), ('w', 'W'), ('ʔ', ''),
+        ('l', 'L'), ('m', 'M'), ('n', 'N'), ('w', 'W'), ('ɥ', 'W'), ('ʔ', ''),   # ɥ (lui, nuit): a rounded glide, W
         ('dz', 'D Z'), ('ɕ', 'SH'), ('ʑ', 'ZH'), ('ʂ', 'SH'), ('ʐ', 'ZH'), ('θ', 'TH'), ('ð', 'DH'), ('β', 'V'),
         ('ɣ', 'G'), ('χ', 'HH'), ('ħ', 'HH'), ('ɦ', 'HH'), ('ɲ', 'N Y'), ('ʎ', 'L Y'), ('ɫ', 'L'), ('ɭ', 'L'),
         ('ɹ', 'R'), ('ɻ', 'R'), ('ʋ', 'V'), ('ɳ', 'N'), ('ɖ', 'D'), ('ʈ', 'T'), ('c', 'K'), ('ɟ', 'G'), ('q', 'K')]
 
 # Vowels English lacks, borrowed from SoulX's own Chinese syllables (written @token; soulx_render.py
-# reads them). Cantonese has German's ö (oe, eo) and ü (yu), Mandarin ü (yu, lü, nü); a syllable
-# whose initial is the consonant before the vowel, or whose ending the one after, takes those in too,
-# so "schön" is Cantonese seon. Their tone doesn't matter: the note sets the pitch. By ear, a
+# reads them). ü is Mandarin yu (yun before n), its consonants English around it. Cantonese has ö (oe,
+# eo) only in syllables with an initial: a syllable whose initial is the consonant before the vowel, or
+# whose ending the one after, takes those in too, so "schön" is Cantonese seon. Their tone doesn't matter: the note sets the pitch. By ear, a
 # Cantonese ö beats any English stand-in (eh: "Shepfer"; er: "Sherpfer").
 BORROW_VOWELS = [('øː', 'oe'), ('ø', 'oe'), ('œ', 'oe'), ('yː', 'yu'), ('y', 'yu'), ('ʏ', 'yu')]
 NASALS = [('ɑ̃', 'zh_ang1'), ('ɔ̃', 'yue_ong3'), ('ɛ̃', 'zh_an1'), ('œ̃', 'zh_en1')]   # French: the nearest -ng/-n syllable
@@ -65,6 +65,10 @@ BORROWED = {   # (vowel, ending) -> {initial: token}; ending '' is an open sylla
     ('yu', ''): {'c': 'yue_cyu3', 'j': 'yue_jyu1', 's': 'yue_syu1', 'z': 'yue_zyu1', 'l': 'zh_lu:3', 'n': 'zh_nu:3'},
 }
 BARE = {('oe', ''): 'yue_toe3', ('yu', ''): 'zh_yu1', ('yu', 'N'): 'zh_yun1'}   # with no matching initial
+# Vowels with a syllable of their own to borrow (Mandarin yu, yun) keep the consonant before them English, sung as a
+# consonant, not hidden inside a whole borrowed syllable: "sur" as Cantonese syu lost its S on a repeated note (by ear,
+# S then yu brought it back). ö has no such syllable (every Cantonese one has an initial), so it borrows whole
+OWN_VOWEL = {'yu'}
 
 def _cons_at(ipa: str, i: int) -> tuple[str | None, int]:
     """The consonant (ARPAbet) starting at i, and its IPA length; None if there's none."""
@@ -81,8 +85,9 @@ def _borrow(kind: str, out: list, ipa: str, j: int) -> tuple[str, int]:
     one after it (if it closes the syllable) taken in where a syllable has them; and how far to skip."""
     j += ipa[j:j + 1] == 'ː'
     coda, k = _cons_at(ipa, j)
-    closes = coda in ('N', 'T', 'K', 'NG') and not _vowel_at(ipa, j + k)
-    initial = INITIAL.get(out[-1]) if out and not out[-1][-1:].isdigit() else None
+    after = j + k + (ipa[j + k:j + k + 1] in ('ˈ', 'ˌ'))   # past a stress mark: "u-nique" (ynˈik), the n opens the next
+    closes = coda in ('N', 'T', 'K', 'NG') and not _vowel_at(ipa, after)
+    initial = INITIAL.get(out[-1]) if out and not out[-1][-1:].isdigit() and kind not in OWN_VOWEL else None
     for ending in ((coda, '') if closes else ('',)):
         token = BORROWED.get((kind, ending), {}).get(initial)
         if token:
@@ -99,6 +104,8 @@ def arpabet(ipa: str) -> str:
         c = ipa[i]
         if c == 'ˈ': stress = '1'; i += 1; continue
         if c == 'ˌ': stress = '2'; i += 1; continue
+        if c == 'y' and _vowel_at(ipa, i + 1 + (ipa[i + 1:i + 2] in ('ˈ', 'ˌ'))):   # u before a vowel is the glide ɥ
+            out.append('W'); i += 1; continue                                     # ("conduit": espeak writes dyˈi)
         nasal = next(((src, tok) for src, tok in NASALS if ipa.startswith(src, i)), None)
         if nasal:
             out.append('@' + nasal[1]); stress = None; i += len(nasal[0]); continue
@@ -107,7 +114,9 @@ def arpabet(ipa: str) -> str:
             token, i = _borrow(borrow[1], out, ipa, i + len(borrow[0])); out.append(token); stress = None; continue
         for src, dst in VOWELS:
             if ipa.startswith(src, i):
-                out.append(dst + ('0' if dst == 'AH' else (stress or '0'))); stress = None; i += len(src); break
+                # a sung vowel is sung full, stressed or not (English speech's unstressed vowels shrink, and a line said
+                # as a whole leaves its small words unstressed: "sur", "nous" were swallowed); the schwa alone is weak
+                out.append(dst + ('0' if dst == 'AH' else (stress or '1'))); stress = None; i += len(src); break
         else:
             for src, dst in CONS:
                 if ipa.startswith(src, i):
@@ -132,22 +141,32 @@ OLD_LEAD_IN = 0.5  # what it was before renders recorded theirs in parts.json
 def lead_in(parts: dict) -> float:
     """Where a render's score starts in its audio: what it was sung with."""
     return parts.get('lead_in', OLD_LEAD_IN)
-MAX_PHRASE = 12.0  # a longer phrase splits at the next word, pinned there too (a seam: a last resort)
+MAX_PHRASE = 15.0  # (by ear: a 13.4 s phrase sang whole as well as a short one) a longer phrase splits, pinned there too (a seam: a last resort): where a line of the lyric starts,
+MIN_PHRASE = 4.0   # at least this far in, or at the next word
+
+OBSTRUENT, LIQUID, GLIDE = {'P', 'B', 'T', 'D', 'K', 'G', 'F', 'V'}, {'L', 'R'}, {'W', 'Y'}
 
 def syllable_phonemes(ipa: str, k: int, n: int) -> str:
     """Syllable k of n of a word, as SoulX phonemes: the word's ARPAbet dealt out
     one vowel per syllable, the last consonant between two vowels starting the
-    next (a word whose vowel count differs has its vowels spread evenly)."""
+    next, two where they make an onset ("bl", "dw"); a word whose vowel count differs has its vowels spread evenly."""
     phs = (ipa if ipa.startswith('en_') else arpabet(ipa))[3:].split('-')  # English arrives as ARPAbet already
     if n <= 1: return 'en_' + '-'.join(phs)
     vi = [i for i, p in enumerate(phs) if p[-1].isdigit()]
     if len(vi) != n:
         vi = [vi[round(j * (len(vi) - 1) / (n - 1))] for j in range(n)] if vi else list(range(n))
-    cuts = [0] + [vi[j] - (1 if vi[j] - vi[j - 1] > 1 else 0) for j in range(1, n)] + [len(phs)]
+    def onset(j):   # where syllable j starts: the consonant before its vowel, and one more where the two make an
+        k = vi[j]   # onset a syllable can open with (a stop or f/v before l/r, any consonant before a glide):
+        if k - vi[j - 1] > 1:                                                    # lou-bli, con-dwi, re-swa
+            k -= 1
+            if k - 1 > vi[j - 1] and ((phs[k - 1] in OBSTRUENT and phs[k] in LIQUID) or (phs[k] in GLIDE and not phs[k - 1][-1:].isdigit())):
+                k -= 1
+        return k
+    cuts = [0] + [onset(j) for j in range(1, n)] + [len(phs)]
     part = phs[cuts[k]:cuts[k + 1]] or phs[vi[min(k, len(vi) - 1)]:vi[min(k, len(vi) - 1)] + 1]
     return 'en_' + '-'.join(part)
 
-def target(notes, shift):
+def target(notes, shift, line_starts=()):
     """The part as phrases split at its rests, each a segment pinned to its own
     start time: SoulX places every segment exactly, so timing can't drift
     across the piece and it never gets a long silence to fill."""
@@ -196,12 +215,13 @@ def target(notes, shift):
                          'note_type': ' '.join(str(r[4]) for r in rows), **({'ghost': True} if ghost else {})})
         phrase.clear()
     # Rests next to each other (a bar line splits one) count as one
-    merged = []
-    for row in notes:
+    merged, new_line = [], []
+    for k, row in enumerate(notes):
         if row[0] is None and merged and merged[-1][0] is None and '<breath>' not in (row[2], merged[-1][2]):
             merged[-1] = [None, merged[-1][1] + row[1], None, None, 1, None, None]
         else:
-            merged.append(list(row))
+            merged.append(list(row)); new_line.append(k in line_starts)
+    lines = []   # (index in phrase, time) of each line of the lyric that starts within the phrase being built
     for i, (midi, secs, word, ipa, kind, syl, nsyl) in enumerate(merged):
         if midi is None:
             if word == '<breath>' or secs >= SPLIT_REST:
@@ -213,11 +233,24 @@ def target(notes, shift):
             elif phrase: phrase.append(('<SP>', '<SP>', secs, 0, 1))
         else:
             if phrase and kind == 2 and not syl and t - start >= MAX_PHRASE:  # only at a word's start
-                close()  # padded like a rest split: the runner mixes the overlap, so nothing cuts off
+                # Split where the text breaks (a line of the lyric starting, where a singer breathes), the last
+                # one far enough in; with none, here. Padded like a rest split: the runner mixes the overlap
+                at = next(((k, lt) for k, lt in reversed(lines) if lt - start >= MIN_PHRASE), None)
+                tail = phrase[at[0]:] if at else []
+                del phrase[len(phrase) - len(tail):]
+                close()
                 head = RUN_UP
+                if tail:
+                    phrase.extend(tail); start = at[1]
+                    lines = [(k - at[0], lt) for k, lt in lines if k > at[0]]
+                else:
+                    lines = []
             if not phrase:
                 start = t
+                lines = []
                 if kind == 3: kind = 2  # a phrase can't open mid-word
+            elif new_line[i]:
+                lines.append((len(phrase), t))
             # each syllable its own sounds, pinned to the note Bach put it on
             text = word if (nsyl or 1) <= 1 else f'{word}{syl + 1}'
             phrase.append((text, syllable_phonemes(ipa, syl or 0, nsyl or 1), secs, midi + shift, kind))
@@ -253,6 +286,7 @@ def section(wavs):
 if __name__ == '__main__':
     steps = next((int(a.split('=')[1]) for a in sys.argv[3:] if a.startswith('--steps=')), None)
     cfg = next((float(a.split('=')[1]) for a in sys.argv[3:] if a.startswith('--cfg=')), None)
+    tries = next((int(a.split('=')[1]) for a in sys.argv[3:] if a.startswith('--tries=')), None)
     skill = next((float(a.split('=')[1]) for a in sys.argv[3:] if a.startswith('--skill=')), 1.0)
     seed = next((int(a.split('=')[1]) for a in sys.argv[3:] if a.startswith('--seed=')), 0)
     plan = next((a.split('=', 1)[1] for a in sys.argv[3:] if a.startswith('--plan=')), None)
@@ -285,7 +319,7 @@ if __name__ == '__main__':
             t = os.path.join(out_dir, f'{name}-target.json')
             mine = choir_skill.singer_seed(seed, name)
             said = []
-            sung = jittered(choir_skill.mangle(target(data['parts'][part], int(shift)), skill, mine, scale), part, k)
+            sung = jittered(choir_skill.mangle(target(data['parts'][part], int(shift), data.get('line_starts', {}).get(part, ())), skill, mine, scale), part, k)
             sung = choir_skill.timing(sung, skill, mine, part, falls, beat, said)
             log += [f'  choir: {name}: {line}' for line in said]
             json.dump(sung, open(t, 'w'), ensure_ascii=False)
@@ -295,17 +329,17 @@ if __name__ == '__main__':
             else:
                 jobs.append({'prompt_wav': os.path.join(prompt, 'prompt.wav'), 'prompt_meta': os.path.join(prompt, 'prompt.json'),
                              'target_meta': t, 'out': os.path.join(out_dir, f'{name}-take.wav') if twice else out, 'name': name,
-                             'final': out, 'skill': skill, **({'n_steps': steps} if steps else {}), **({'cfg': cfg} if cfg else {}),
+                             'final': out, 'skill': skill, **({'n_steps': steps} if steps else {}), **({'cfg': cfg} if cfg else {}), **({'tries': tries} if tries else {}),
                              **({'section': part} if ',' in rest else {})})
             singers.append(out)
         outs.append((part, os.path.join(out_dir, f'{part.lower()}.wav'), singers))
     def run(jobs, name):
         jobs_path = os.path.join(out_dir, name)
         json.dump(jobs, open(jobs_path, 'w'))
-        # One run for every part: our runner (soulx_render.py) mixes segments rather than pasting them
-        subprocess.run([os.path.join(ENGINE, '.venv/bin/python'), os.path.join(os.path.dirname(os.path.abspath(__file__)), 'soulx_render.py'), jobs_path],
-                       cwd=ENGINE, env={**os.environ, 'PYTHONPATH': ENGINE, 'PYTORCH_ENABLE_MPS_FALLBACK': '1'},
-                       check=True, stderr=subprocess.DEVNULL)  # stdout: each part as it lands, and any octave slip sung again
+        # One run for every part: our runner (soulx_render.py) mixes segments rather than pasting them, with
+        # the model kept loaded between runs (soulx_link.py). It prints each part as it lands, and any slip sung again
+        import soulx_link  # (this folder: run as a script)
+        soulx_link.run(jobs_path)
     if jobs:
         run(jobs, 'jobs.json')
     if twice and jobs:  # the second pass: each take's own pitch curve, with the faults drawn in

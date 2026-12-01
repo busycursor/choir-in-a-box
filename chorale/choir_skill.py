@@ -361,8 +361,11 @@ def take_curve(audio: np.ndarray, sr: int, seg: dict) -> np.ndarray:
             continue
         hz = 440 * 2 ** ((r['pitch'] - 69) / 12)
         seg_f0 = f0[a:b]
-        off = (seg_f0 > 0) & (np.abs(1200 * np.log2(np.maximum(seg_f0, 1) / hz)) > 700)
-        seg_f0[off] = hz
+        cents = 1200 * np.log2(np.maximum(seg_f0, 1) / hz)
+        off = (seg_f0 > 0) & (np.abs(cents) > 700)
+        octave = off & (np.abs(np.abs(cents) - 1200) < 200)   # sung (or read) an octave off: moved by the octave, its vibrato kept
+        seg_f0[octave] *= 2.0 ** -np.round(cents[octave] / 1200)
+        seg_f0[off & ~octave] = hz
     return f0
 
 

@@ -46,7 +46,7 @@ Any score with words is sung as written, in German or English: write your own un
 ## What it does
 
 - **Reads any score.** A MusicXML file (`.musicxml`, `.xml`, `.mxl`), a link to one, or any web page with MusicXML on it: it finds the scores on the page or in scripts, and a `#name` on the link chooses one.
-- **Sings in the score's language.** German, English, French, Latin, Spanish, Italian, Dutch, Swedish, or any language espeak-ng knows: the language is told from the lyrics, or given with `--lang`.
+- **Sings in the score's language.** German, English, French, Latin, Spanish, Italian, Dutch, Swedish, or any language espeak-ng knows: the language is told from the lyrics, or given with `--lang`. Lyrics are pronounced a line at a time, as they're sung, with their liaisons and elisions; French sings its mute e wherever the music gives it a note.
 - **Sings it with real voices.** The singers are the 20 professional singers of [VocalSet](https://zenodo.org/records/1442513) (sopranos, mezzos, a countertenor, tenors, baritones, basses), sung through [SoulX-Singer](https://github.com/Soul-AILab/SoulX-Singer). Also the four singers of the professional quartet [Cantoría](https://zenodo.org/records/5851070) (`cn-soprano`, `cn-alto`, `cn-tenor`, `cn-bass`). Parts are mapped to range or moved through octaves to build the correct mix.
 - **Performance variation.** Slowing into fermatas, longer ending. Phrases swell and ease into cadence, and singers take breaths at different moments.
 - **Sings the dynamics.** Each voice follows its own written dynamics, hairpins, *cresc.* and *subito*: louder and brighter as it grows, darker as it softens. A score whose voices enter one after another sings each with its own words, and where sopranos and altos (or tenors and basses) share a staff, each voice sings its line from it.
@@ -100,7 +100,7 @@ $P -m chorale https://example.org/page-with-scores --all     # every score on th
 $P -m chorale score.musicxml --accompaniment=organ           # with an organ (or harpsichord, piano)
 ```
 
-Output goes to `engine/renders/<name>/`. Rendering can be quick or slow depending on your GPU, the length of the piece, how many singers sing it (a quartet is 4, the full choir up to 18) and `--steps`: lower it for a quick draft. `--mix-only` re-mixes a finished render (room, audience, accompaniment) without singing it again, and `--guide` renders the whole arrangement with a synthesized guide voice in about a minute, to hear before a long render.
+Output goes to `engine/renders/<name>/`. Rendering can be quick or slow depending on your GPU, the length of the piece, how many singers sing it (a quartet is 4, the full choir up to 18) and `--steps`: lower it for a quick draft. `--mix-only` re-mixes a finished render (room, audience, accompaniment) without singing it again (an unchanged accompaniment is played back, not played again), and `--guide` renders the whole arrangement with a synthesized guide voice in about a minute, to hear before a long render. SoulX stays loaded between renders for 15 minutes, so a run soon after another starts singing at once.
 
 | Option | |
 |---|---|
@@ -120,6 +120,7 @@ Output goes to `engine/renders/<name>/`. Rendering can be quick or slow dependin
 | `--accompaniment-skill=1.0` | the accompanist: 1 (the default) plays anything a human can, nearly perfectly; lower, the player's limits shrink and the hard places go first (late, uneven, wrong keys, notes dropped, misreadings), the opening played best and a weak player getting worse; near 0 the piece is beyond them, and alone they give up partway |
 | `--skill=N` | both skills at once |
 | `--steps=128` | SoulX's sampling steps (midpoint steps, see how-it-works); fewer for a quick draft, at the cost of a flutter on held notes |
+| `--tries=N` | sings of a phrase before one the octave check flags is kept (default 3); 1 for a draft, every flagged take saved beside the part |
 | `--guide` | every part sung on "ah" by a synthesized guide voice instead of SoulX: the whole arrangement in about a minute, to hear before a long render |
 | `--dry-run` | part mapping only |
 
