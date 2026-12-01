@@ -1,0 +1,12 @@
+{
+ "name": "cn-alto",
+ "lang": "es",
+ "low": 53,
+ "high": 74,
+ "median": 63,
+ "source": "Cantor\u00eda VBP alto",
+ "dir": "engine/voices/cn-alto",
+ "sex": "F",
+ "type": "alto",
+ "reach": 2
+}

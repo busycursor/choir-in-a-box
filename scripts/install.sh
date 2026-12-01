@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sets choir-in-a-box up from a fresh clone: system tools, SoulX-Singer (code,
-# Python environment and model), and the VocalSet voices. Everything lands in
+# Python environment and model), and the VocalSet and Cantoría voices. Everything lands in
 # engine/, which git ignores. Run from the repository's root: scripts/install.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -39,6 +39,10 @@ PY
 echo "== VocalSet: 20 professional singers' sung excerpts and their notes"
 $P -m chorale.fetch_vocalset
 $P -W ignore -m chorale.import_vocalset > /dev/null
+
+echo "== Cantoría: a professional quartet's solo tracks of one piece"
+$P -m chorale.fetch_cantoria
+$P -W ignore -m chorale.import_cantoria > /dev/null
 echo "   $(ls voices | wc -l | tr -d ' ') voices"
 
 echo "== instruments: a Flemish harpsichord and a Steinway grand from VCSL (the organ is synthesized)"

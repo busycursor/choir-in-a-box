@@ -255,8 +255,8 @@ ORGAN_PLANS = [   # registrations by section: the first statement, the repeat, t
     ('continuo_bright', 'continuo', 'chorale'),
 ]
 FULL_VOICES = 4   # the right hand in the fullest section
-CHORD_TIMING = (0.008, 0.012)   # seconds: an organist's chord lands a little after the beat on average, never exactly
-NOTE_SPREAD = 0.006             # ...and its notes not quite together
+CHORD_TIMING = (0.005, 0.006)   # seconds: an organist's chord lands a little after the beat on average, never exactly
+NOTE_SPREAD = 0.004             # ...and its notes not quite together
 DETACH = (0.06, 0.12)           # a repeated bass note is lifted this much before it's struck again
 
 
@@ -315,6 +315,160 @@ def organ_notes(parts: dict, seed: int = 0, score_key: str | None = None, skill:
     return humanized(out, seed)
 
 
+MARCATO = 0.12   # how much louder the piano brings out the tune where the score says so
+# A pianist voices each chord (by ear: every note at one touch left the bass booming and the tune lost):
+# (the tune, inner voices and figures, the bass): set apart in a sparse texture (a tune over an accompaniment),
+# closer in a thick, chordal one where every voice is part of the harmony; a piano's low strings carry anyway
+SPARSE_TOUCH, THICK_TOUCH = (1.08, 0.74, 0.82), (1.04, 0.88, 0.9)   # by ear: more contrast makes the tune too obvious
+SPARSE_NOTES, THICK_NOTES = 2.0, 4.0   # notes struck together, on average around a moment: sparse, thick
+LEGATO_RATIO = 0.75   # a note held this much of the way to the next in its hand is legato, pedalled through
+LENGTH = {'staccato': 0.45, 'staccatissimo': 0.25}   # of the written length a detached note sounds
+ACCENT = 0.12         # an accent's extra touch
+PEDAL_MAX = 4.0  # seconds a pedal is held at most: changed with each bass note, as an organ part needs on a piano
+
+
+def voiced(notes: list) -> list[Note]:
+    """A written part voiced as a pianist voices it: the tune found and sung out (the smoothest line through
+    the right hand, registration.melody), inner voices under it, the bass supporting, set further apart the
+    sparser the texture."""
+    from chorale.registration import melody
+    tune = {id(n) for n in melody([n for n in notes if n.voice == 'rh'])}
+    starts = {}
+    for n in notes:
+        starts.setdefault(round(n.start, 2), []).append(n)
+    onsets = np.array(sorted(starts))
+    sizes = np.array([len(starts[k]) for k in sorted(starts)])
+    bass = {id(min(c, key=lambda n: n.midi)) for c in starts.values() if any(n.voice == 'lh' for n in c)}
+    out = []
+    for n in notes:
+        near = sizes[(onsets > n.start - 1.0) & (onsets < n.start + 1.0)]
+        thick = float(np.clip(((near.mean() if len(near) else 1) - SPARSE_NOTES) / (THICK_NOTES - SPARSE_NOTES), 0, 1))
+        weights = [s + (t - s) * thick for s, t in zip(SPARSE_TOUCH, THICK_TOUCH)]
+        touch = weights[0] if id(n) in tune else weights[2] if id(n) in bass else weights[1]
+        out.append(Note(n.start, n.end, n.midi, float(np.clip(n.velocity * touch, 0.08, 0.98)), n.voice))
+    return out
+
+
+def pedalled(notes: list, pedal: list | None = None) -> list[Note]:
+    """The damper pedal on what was played (after the hands: the pedal holds notes, the fingers don't). Where
+    the score marks it (pedal: [(down, up)] seconds), exactly there; where it doesn't, only through legato
+    writing (a note held LEGATO_RATIO of the way to its hand's next), changed with each new bass note, so a
+    detached note is never pedalled."""
+    starts = {}
+    for n in notes:
+        starts.setdefault(round(n.start, 2), []).append(n)
+    bass = {id(min(c, key=lambda n: n.midi)) for c in starts.values() if any(n.voice == 'lh' for n in c)}
+    changes = sorted({n.start for n in notes if id(n) in bass})
+    by_hand = {}
+    for n in notes:
+        by_hand.setdefault(n.voice, []).append(n.start)
+    for v in by_hand: by_hand[v] = sorted(set(by_hand[v]))
+    out = []
+    for n in notes:
+        end = n.end
+        if pedal is not None:
+            span = next(((a, b) for a, b in pedal if a - 0.02 <= n.start < b), None)
+            if span: end = max(end, span[1])
+        else:
+            following = next((t for t in by_hand[n.voice] if t > n.start + 0.02), None)
+            if following is None or (n.end - n.start) >= LEGATO_RATIO * (following - n.start):
+                nxt = next((t for t in changes if t > n.start + 0.05), n.end)
+                end = max(end, min(nxt, n.start + PEDAL_MAX))
+        out.append(Note(n.start, end, n.midi, n.velocity, n.voice))
+    return out
+
+
+# A fine player is never a sequencer (by ear: dead-on notes sound mechanical even with the chord jitter):
+MOVE_S = 0.010   # a phrase's slow push and pull, either side of the beat, smooth over seconds (by ear: more is loose for a fine player)
+LEAN_S = 0.004   # within a beat, the notes in its middle a touch late, caught up by the next beat
+WEIGHT_S = 0.005 # a bar's first note given a moment's weight
+LEGATO_S = 0.018 # an organist's legato: each manual note held into the next
+SHARED = 0.6     # of the push and pull the hands and feet share; the rest is each one's own
+PEDAL_COMPASS = (36, 67)   # the pedalboard's written range, C to g' (30 notes, Cavaille-Coll's and most since)
+FEET_LAG_S = 0.012   # the pedal a little behind the hands
+
+
+def movement(seed: int, skill: float = 1.0):
+    """A player's slow push and pull: seconds early (-) or late (+) at time t, smooth over several seconds;
+    a weaker player moves more."""
+    r = np.random.default_rng(np.random.SeedSequence([seed, 53]))
+    periods, phases = r.uniform(3.0, 9.0, 3), r.uniform(0, 2 * np.pi, 3)
+    scale = MOVE_S * (1 + 2 * max(0.0, 1 - skill))
+    return lambda t: scale * float(np.mean([np.sin(2 * np.pi * t / p + ph) for p, ph in zip(periods, phases)])) * 1.6
+
+
+def organ_compass(notes: list[Note]) -> list[Note]:
+    """Notes written below the organ's lowest key, C (a harmonium's F1, a piano's deep bass), played an octave
+    up: in the pedal, whose 16' stops sound an octave below the key, that is the written pitch."""
+    return [Note(n.start, n.end, n.midi + 12 * int(np.ceil((PEDAL_COMPASS[0] - n.midi) / 12)), n.velocity, n.voice)
+            if n.midi < PEDAL_COMPASS[0] else n for n in notes]
+
+
+def feet_can(notes: list[Note]) -> list[Note]:
+    """Bass notes go to the pedal only where two feet can play them (performer.py's feet, at their best):
+    a line too fast or jumpy for feet (a piano's left hand) stays in the left hand."""
+    from chorale import performer
+    lim = performer.Limits(1.0)
+    foot = {'left': (None, -9.0), 'right': (None, -9.0)}
+    out = []
+    for n in sorted(notes, key=lambda n: n.start):
+        if n.voice != 'pedal':
+            out.append(n); continue
+        late = {f: (performer.foot_time(lim, n.midi - at) - (n.start - when) if at is not None else -1.0) for f, (at, when) in foot.items()}
+        f = min(late, key=late.get)
+        if late[f] > 0:   # no foot gets there: the left hand takes it
+            out.append(Note(n.start, n.end, n.midi, n.velocity, 'manual-lh')); continue
+        foot[f] = (n.midi, n.start)
+        out.append(n)
+    return out
+
+
+def written(parts: dict, instrument: str, seed: int = 0) -> list[Note]:
+    """The score's own keyboard part, as written (parts['written']: every staff, each note), on the
+    tempo map the choir sings to. The piano plays to the dynamic shape the score writes (expression.py),
+    the tune brought out where it's marked; the organ's notes go to registration.py, which draws the
+    stops, so here they're only told apart into manual and pedal (the lowest staff's lowest notes)."""
+    from chorale import expression
+    at = clock(parts)
+    rng = np.random.default_rng(seed)
+    staves = list(parts['written'])
+    shape = expression.of(parts, staves)
+    bar_q = parts['timing']['bar_q']
+    together, limbs = movement(seed), {k: movement(seed + 1 + i) for i, k in enumerate(('right', 'left', 'feet'))}
+    def moved(off, a, limb):
+        """Where a note struck at score position off (time a) really lands: the phrase's push and pull (mostly
+        shared, partly each hand's and the feet's own), the beat's shape, the bar's weight; the feet a little
+        behind (a foot is slower than a finger)."""
+        frac = off % 1.0
+        return (a + SHARED * together(a) + (1 - SHARED) * limbs[limb](a) + LEAN_S * np.sin(np.pi * frac)
+                + (WEIGHT_S if abs(off % bar_q) < 1e-6 else 0.0) + (FEET_LAG_S if limb == 'feet' else 0.0))
+    out = []
+    for name in staves:
+        evs = parts['written'][name]
+        lowest, highest = {}, {}
+        for off, beats, midi, dyn, *_ in evs:
+            k = round(off, 4)
+            lowest[k], highest[k] = min(lowest.get(k, midi), midi), max(highest.get(k, midi), midi)
+        for off, beats, midi, dyn, *rest in evs:
+            art = rest[0] if rest else ''
+            a, b = at(off, off + beats)
+            b = a + (b - a) * LENGTH.get(art, 1.0)   # detached as marked
+            pedal = (instrument == 'organ' and len(staves) > 1 and name == staves[-1] and midi == lowest[round(off, 4)]
+                     and midi <= PEDAL_COMPASS[1])   # the bass to the feet (one written below the pedalboard too: organ_compass)
+            limb = 'feet' if pedal else 'right' if name == staves[0] else 'left'
+            a, b = moved(off, a, limb), moved(off + beats, b, limb)
+            if instrument == 'organ':
+                hand = 'manual' if name != staves[-1] or len(staves) == 1 else 'manual-lh'   # each hand's staff: one can draw stops while the other plays
+                out.append(Note(a, b + (0 if pedal else LEGATO_S), int(midi), 0.7, 'pedal' if pedal else hand))
+            else:
+                tune = MARCATO if shape.marcato(off) and name == staves[0] and midi == highest[round(off, 4)] else 0.0
+                vel = float(np.clip(0.2 + 0.75 * shape.level(off) + tune + (ACCENT if art == 'accent' else 0) + rng.uniform(-TOUCH, TOUCH), 0.12, 0.98))
+                out.append(Note(a, b, int(midi), vel, 'rh' if name == staves[0] else 'lh'))
+    if instrument == 'organ':
+        return humanized(feet_can(organ_compass(out)), seed)
+    return voiced(out)   # pedalled after the hands have played it (render)
+
+
 def realize_scale(parts: dict, score_key: str | None) -> list[int]:
     from chorale import realize
     return realize.key_info(parts, score_key)[0]
@@ -322,7 +476,9 @@ def realize_scale(parts: dict, score_key: str | None) -> list[int]:
 
 def notes_for(parts: dict, instrument: str, style: str | None = None, seed: int = 0, score_key: str | None = None,
               skill: float = 1.0) -> list[Note]:
-    style = style or STYLE[instrument]
+    style = style or ('written' if parts.get('written') else STYLE[instrument])   # a score's own part comes first
+    if style == 'written':
+        return written(parts, instrument, seed)
     if instrument == 'organ' and style == 'continuo':
         return organ_notes(parts, seed, score_key, skill)
     if instrument == 'organ':   # doubling on the organ: manual for the upper parts, pedal for the bass
@@ -335,24 +491,35 @@ def notes_for(parts: dict, instrument: str, style: str | None = None, seed: int 
 # Where each instrument stands and how loud it sits: (pan, distance), dB under
 # the choir, dB more into the room. The organ is up in the gallery and fills
 # the building; the harpsichord and piano are down by the basses with the
-# continuo. Levels set by ear: the organ at 6 dB under, so its fuller
-# registrations stand out from its quiet ones.
-PLACE = {'organ': ((0.0, 0.9), -6.0, 5.0), 'harpsichord': ((0.3, 0.35), -7.0, 0.0), 'piano': ((0.35, 0.4), -6.0, 0.0)}
+# continuo. Levels set by ear: the organ sits at a fixed 10 dB under the
+# choir, an accompaniment the voices are heard over at every dynamic.
+PLACE = {'organ': ((0.0, 0.9), -10.0, 3.0), 'harpsichord': ((0.3, 0.35), -7.0, 0.0), 'piano': ((0.35, 0.4), -6.0, 0.0)}
 
 
 def render(parts: dict, instrument: str, style: str | None = None, registration: str | None = None,
-           seed: int = 0, score_key: str | None = None, skill: float = 1.0, events: list[dict] | None = None):
+           seed: int = 0, score_key: str | None = None, skill: float = 1.0, events: list[dict] | None = None,
+           organ_style: str | None = None):
     """The accompaniment's sound and where it goes: (stereo, room.Seat, dB under the choir, dB more into the room).
     skill (skill.py): 0.6 a competent player; higher ornaments more, lower makes mistakes, and very low breaks down.
     events (ensemble.py): how it plays with the choir when one of them falls apart."""
-    from chorale import organ, room, sampler, skill as playing
+    from chorale import organ, room, sampler, skill as playing, console, registration as stops
+    style = style or ('written' if parts.get('written') else STYLE[instrument])
     notes = notes_for(parts, instrument, style, seed, score_key, skill)
     phrases = [(lead_in(parts) + a, lead_in(parts) + b) for a, b in parts.get('phrases', [])]
     notes = playing.perform(notes, skill, seed, realize_scale(parts, score_key), phrases, events)
+    if instrument == 'piano' and style == 'written':   # the pedal on what the hands played
+        notes = pedalled(notes, [clock(parts)(a, b) for a, b in parts.get('pedal', [])] or None)
     if instrument == 'organ':
+        regs, box = organ.REGISTRATIONS, None
+        changes = None
         if registration:   # one registration throughout
             notes = [Note(n.start, n.end, n.midi, n.velocity, n.voice.split(':')[0] + ':' + registration) for n in notes]
-        sound = organ.play_plan(notes, organ.REGISTRATIONS, seed)
+        elif style == 'written':   # the organist's own plan, from the period and the score's dynamics
+            notes, regs, box, changes = stops.plan(notes, parts, list(parts['written']), seed, skill, organ_style)
+        sound = organ.play_plan(notes, regs, seed, box)
+        noises, wind = console.render(notes, stops.changes_of(notes, regs) if changes is None else changes, box, len(sound) / organ.SR, seed, organ=sound)
+        n = min(len(sound), len(wind), len(noises))
+        sound = sound[:n] * wind[:n, None] + noises[:n]
     else:
         sound = sampler.play(notes, instrument, seed)
     (pan, distance), under, fills = PLACE[instrument]

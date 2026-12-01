@@ -7,7 +7,6 @@ import json, re, subprocess
 from pathlib import Path
 
 import numpy as np
-import soundfile as sf
 
 from chorale import audience, room
 from chorale import ensemble
@@ -91,7 +90,8 @@ def heard_phrases(music: np.ndarray, phrases: list, together: dict, at: float = 
 
 def finish(render_dir: Path, venue: str = 'large_church', liveliness: float | None = None, applause: str = 'applause',
            conductor_line: str | None = None, seed: int = 0, accompaniment: str | None = None,
-           accompaniment_style: str | None = None, registration: str | None = None, skill: float = 1.0) -> Path:
+           accompaniment_style: str | None = None, registration: str | None = None, skill: float = 1.0,
+           organ_style: str | None = None) -> Path:
     """Mix a render in its venue (with an accompaniment, and live at
     `liveliness`, if asked) and write the MP3; returns its path. skill is the
     accompanist's (the choir's was sung in: choir_skill.py); it plays to the
@@ -116,10 +116,12 @@ def finish(render_dir: Path, venue: str = 'large_church', liveliness: float | No
         key = None
         if str(render.get('score', '')).endswith('.json'):
             key = json.loads(score_of(render).read_text()).get('key')
-        extras.append(accompany.render(parts, accompaniment, accompaniment_style, registration, seed, key, skill, together['accompanist']))
+        extras.append(accompany.render(parts, accompaniment, accompaniment_style, registration, seed, key, skill, together['accompanist'], organ_style))
     for line in together['log']:
         print(f'  together: {line}')
-    music = room.mix(room.stems_of(render_dir), room.ROOMS[name], parts.get('phrases'), at, parts['parts'], extras=extras)
+    from chorale import expression
+    sung = [(expression.sung(a, room.SR, parts, part), seat, part) for a, seat, part in room.stems_of(render_dir)]   # each voice to its written dynamics
+    music = room.mix(sung, room.ROOMS[name], parts.get('phrases'), at, parts['parts'], extras=extras)
     out = music
     if liveliness is not None:
         intro = None
@@ -135,6 +137,7 @@ def finish(render_dir: Path, venue: str = 'large_church', liveliness: float | No
                             liveliness=liveliness, applause_kind=applause, room_name=name, intro=intro, crowd=crowd,
                             quality=quality, fell_apart=any(c.get('final') for c in together.get('choir', [])))
     work, title, composer = title_of(render, parts)
-    file = render_dir / f'{name_of(work, title, render.get("choir", "full"), venue, liveliness is not None, composer, accompaniment)}.mp3'
+    choir = render.get('choir', 'full') + (' guide' if render.get('guide') else '')
+    file = render_dir / f'{name_of(work, title, choir, venue, liveliness is not None, composer, accompaniment)}.mp3'
     return mp3(out, room.SR, file, {'title': f'{work} {title}'.strip(), 'composer': composer, 'artist': 'choir-in-a-box',
                                      'comment': ', '.join(v for vs in render.get('voices', {}).values() for v in vs)})

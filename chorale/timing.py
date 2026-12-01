@@ -15,6 +15,9 @@ them into seconds.
   holds       {score position: seconds} of time added there (a breath after a
               fermata): a note ending there ends before it, one starting there
               starts after it
+  slowings    [(start, end, by)]: a rall. or rit. written there, the tempo
+              easing down by "by" across it and staying there to its end
+              (an "a tempo", a new tempo mark or the piece's end)
   fermatas    [(start, end)] of each fermata note, read as a chorale is sung
               (instead of rubato): a little slowing over the beat into each,
               the note held FERMATA times as long, and the last one broader,
@@ -30,8 +33,9 @@ class TempoMap:
     CADENCE, CADENCE_SLOW = 1.0, 0.12   # quarters of slowing into a fermata, and how much by the end of them
     FINAL_SLOW = 0.25                   # ...into the last one, over its whole bar
 
-    def __init__(self, bpm, bar_q, total_q, intro_bars=0, rubato=False, holds=None, entry_q=0.0, swing=False, fermatas=None):
+    def __init__(self, bpm, bar_q, total_q, intro_bars=0, rubato=False, holds=None, entry_q=0.0, swing=False, fermatas=None, slowings=None):
         self.bpm, self.bar_q, self.total_q, self.entry_q, self.swing = bpm, bar_q, total_q, entry_q, swing
+        self.slowings = sorted((float(a), float(b), float(by)) for a, b, by in (slowings or []))
         self.intro_bars, self.rubato = intro_bars, rubato
         self.holds = {float(k): v for k, v in (holds or {}).items()}
         self.fermatas = sorted((float(a), float(b)) for a, b in (fermatas or []))
@@ -43,6 +47,17 @@ class TempoMap:
 
     def speed(self, q):
         """Tempo factor at score position q (1 = as marked)."""
+        return self._interpreted(q) * self._written(q)
+
+    def _written(self, q):
+        """The slowings the score writes: easing in over the first bar, held to the span's end."""
+        f = 1.0
+        for a, b, by in self.slowings:
+            if a <= q < b:
+                f *= 1 - by * min(1.0, (q - a) / self.bar_q)
+        return f
+
+    def _interpreted(self, q):
         if self.fermatas: return self._chorale(q)
         if not self.rubato: return 1.0
         f = 1.0
@@ -100,9 +115,9 @@ class TempoMap:
     def to_json(self):
         return {'bpm': self.bpm, 'bar_q': self.bar_q, 'total_q': self.total_q, 'intro_bars': self.intro_bars,
                 'rubato': self.rubato, 'holds': self.holds, 'entry_q': self.entry_q, 'swing': self.swing,
-                'fermatas': self.fermatas}
+                'fermatas': self.fermatas, 'slowings': self.slowings}
 
     @classmethod
     def from_json(cls, d):
         return cls(d['bpm'], d['bar_q'], d['total_q'], d['intro_bars'], d['rubato'], d['holds'], d.get('entry_q', 0.0),
-                   d.get('swing', False), d.get('fermatas'))
+                   d.get('swing', False), d.get('fermatas'), d.get('slowings'))

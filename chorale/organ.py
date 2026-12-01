@@ -27,17 +27,27 @@ SR = 24000
 # harmonic levels in dB, fundamental first
 SPECTRA = {
     'principal':  [0, -4, -10, -13, -18, -21, -25, -27, -30, -33, -36, -38],
-    'flute':      [0, -15, -24, -32, -38],
+    'flute':      [0, -11, -18, -26, -32, -38],   # an open flute: soft upper harmonics, not a bare sine
     'gedackt':    [0, -32, -11, -36, -21, -40, -29, -44, -35],
-    'string':     [-2, 0, -2, -4, -5, -7, -8, -10, -11, -12, -14, -15, -16, -18, -19, -20],
+    'string':     [-3, 0, -2, -5, -8, -11, -13, -16, -18, -21, -23, -26, -28, -31],   # keen and thin, falling away (a flat spectrum is a sawtooth: a cheap synth's brass)
     'trumpet':    [-2, 0, 2, 1, 0, -2, -4, -5, -6, -8, -9, -10, -12, -13, -15, -16, -18, -19],
     'oboe':       [-9, -3, 0, -3, -6, -9, -12, -15, -18, -21],
 }
-ATTACK = {'principal': 0.045, 'flute': 0.035, 'gedackt': 0.03, 'string': 0.11, 'trumpet': 0.022, 'oboe': 0.03}
+# how long each family takes to speak, seconds: close together, as voiced pipes are (by ear: wider spreads smear
+# a full registration's every chord, the reeds and treble ahead of the principals and bass, like hands out of step)
+ATTACK = {'principal': 0.03, 'flute': 0.025, 'gedackt': 0.022, 'string': 0.055, 'trumpet': 0.018, 'oboe': 0.022}
 CHIFF = {'principal': -20, 'flute': -16, 'gedackt': -24}   # dB, a short breathy burst as the pipe speaks
 RELEASE = 0.07
 DETUNE_CENTS = 2.0     # each pipe off by up to this much, seeded per stop and note
 WIND_DB = -46
+CELESTE_BEAT = 1.5   # Hz: a Voix celeste is tuned to beat this slowly against the strings across the compass
+                     # (a fixed detune in cents beats faster up the compass: a synth's chorus)
+PEDAL_DB = 5   # the pedal division over a manual stop's level: the foundation you feel, not one more voice
+# A pipe's tone isn't an oscillator: air turbulence around its lower harmonics (breath, strongest in flutes),
+# a slow waver in pitch and level of its own, and the wind shared by every pipe moving them all a little
+BREATH = {'flute': -30, 'gedackt': -36, 'principal': -42, 'string': -32, 'trumpet': -48, 'oboe': -44}   # dB under the fundamental
+WAVER_CENTS, WAVER_LEVEL = 1.0, 0.025       # a pipe's own drift, and its level's
+WIND_CENTS, WIND_LEVEL = 0.8, 0.015         # the shared wind's
 
 
 def footage_shift(feet: float) -> int:
@@ -51,7 +61,7 @@ class Stop:
     family: str
     feet: tuple            # one footage, or a mixture's ranks
     level_db: float = 0.0
-    detune_cents: float = 0.0   # a celeste's sharpness
+    detune_cents: float = 0.0   # a celeste: how fast it beats against the unison, Hz (it's tuned sharp by that)
     breaks: bool = False        # a mixture: ranks break back an octave as the keys rise
 
 
@@ -65,16 +75,34 @@ GREAT = {
     'Superoctave 2': Stop('Superoctave 2', 'principal', (2,), -7),
     'Mixture IV': Stop('Mixture IV', 'principal', (4 / 3, 1, 2 / 3, 1 / 2), -10, breaks=True),
     'Trumpet 8': Stop('Trumpet 8', 'trumpet', (8,), -2),
+    # the Grand-Orgue of a French Romantic (Cavaillé-Coll) organ: the 8' fonds, then 4' and 2', the reeds
+    'Montre 8': Stop('Montre 8', 'principal', (8,), 0),
+    'Bourdon 8': Stop('Bourdon 8', 'gedackt', (8,), -3),
+    'Flûte harmonique 8': Stop('Flûte harmonique 8', 'flute', (8,), -1),
+    'Prestant 4': Stop('Prestant 4', 'principal', (4,), -4),
+    'Doublette 2': Stop('Doublette 2', 'principal', (2,), -8),
+    'Plein jeu': Stop('Plein jeu', 'principal', (2, 4 / 3, 1), -11, breaks=True),
+    'Trompette 8': Stop('Trompette 8', 'trumpet', (8,), -1),
+    'Clairon 4': Stop('Clairon 4', 'trumpet', (4,), -5),
 }
 SWELL = {
     'Gedackt 8': Stop('Gedackt 8', 'gedackt', (8,), -2),
     'Salicional 8': Stop('Salicional 8', 'string', (8,), -6),
-    'Voix céleste 8': Stop('Voix céleste 8', 'string', (8,), -7, detune_cents=7),
+    'Voix céleste 8': Stop('Voix céleste 8', 'string', (8,), -7, detune_cents=CELESTE_BEAT),
     'Flute 4': Stop('Flute 4', 'flute', (4,), -5),
     'Nazard 2 2/3': Stop('Nazard 2 2/3', 'flute', (8 / 3,), -10),
     'Flageolet 2': Stop('Flageolet 2', 'flute', (2,), -9),
     'Tierce 1 3/5': Stop('Tierce 1 3/5', 'flute', (8 / 5,), -12),
     'Oboe 8': Stop('Oboe 8', 'oboe', (8,), -4),
+    # the Récit expressif: gambe and céleste, the harmonic flutes, the Hautbois and Trompette harmonique
+    'Flûte traversière 8': Stop('Flûte traversière 8', 'flute', (8,), -3),
+    'Viole de gambe 8': Stop('Viole de gambe 8', 'string', (8,), -5),
+    'Bourdon 8': Stop('Bourdon 8', 'gedackt', (8,), -3),
+    'Flûte octaviante 4': Stop('Flûte octaviante 4', 'flute', (4,), -6),
+    'Octavin 2': Stop('Octavin 2', 'flute', (2,), -10),
+    'Hautbois 8': Stop('Hautbois 8', 'oboe', (8,), -4),
+    'Trompette harmonique 8': Stop('Trompette harmonique 8', 'trumpet', (8,), -2),
+    'Basson 16': Stop('Basson 16', 'oboe', (16,), -6),
 }
 PEDAL = {
     'Subbass 16': Stop('Subbass 16', 'gedackt', (16,), 0),
@@ -82,6 +110,11 @@ PEDAL = {
     'Octavebass 8': Stop('Octavebass 8', 'principal', (8,), -4),
     'Choralbass 4': Stop('Choralbass 4', 'principal', (4,), -8),
     'Posaune 16': Stop('Posaune 16', 'trumpet', (16,), -3),
+    'Soubasse 16': Stop('Soubasse 16', 'gedackt', (16,), 0),
+    'Bourdon doux 16': Stop('Bourdon doux 16', 'gedackt', (16,), -11),   # the soft 16' that sits under a pp
+    'Flûte 8': Stop('Flûte 8', 'flute', (8,), -4),
+    'Basse 8': Stop('Basse 8', 'principal', (8,), -5),
+    'Bombarde 16': Stop('Bombarde 16', 'trumpet', (16,), -3),
 }
 DIVISIONS = {'great': GREAT, 'swell': SWELL, 'pedal': PEDAL}
 
@@ -122,8 +155,17 @@ REGISTRATIONS = {
 }
 
 
-def pipe(stop: Stop, midi: int, dur: float, seed: int, tremulant: bool = False) -> np.ndarray:
-    """One pipe of a stop (every rank of a mixture) sounding for dur seconds, mono."""
+def wind_motion(t: np.ndarray, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """The shared wind at absolute times t: (cents, level factor), slow and the same for every pipe."""
+    r = np.random.default_rng(np.random.SeedSequence([seed, 101]))
+    ph = r.uniform(0, 2 * np.pi, 4)
+    cents = WIND_CENTS * (0.6 * np.sin(2 * np.pi * 0.37 * t + ph[0]) + 0.4 * np.sin(2 * np.pi * 0.91 * t + ph[1]))
+    level = 1 + WIND_LEVEL * (0.6 * np.sin(2 * np.pi * 0.29 * t + ph[2]) + 0.4 * np.sin(2 * np.pi * 1.3 * t + ph[3]))
+    return cents, level
+
+
+def pipe(stop: Stop, midi: int, dur: float, seed: int, tremulant: bool = False, start: float = 0.0) -> np.ndarray:
+    """One pipe of a stop (every rank of a mixture) sounding for dur seconds from start, mono."""
     n = int((dur + RELEASE) * SR)
     t = np.arange(n) / SR
     out = np.zeros(n)
@@ -136,9 +178,14 @@ def pipe(stop: Stop, midi: int, dur: float, seed: int, tremulant: bool = False) 
         if m > 108:
             m -= 12 * ((m - 108) // 12 + 1)
         rng = np.random.default_rng(np.random.SeedSequence([seed, zlib.crc32(stop.name.encode()), m, rank]))   # stable across runs, unlike hash()
-        cents = rng.uniform(-DETUNE_CENTS, DETUNE_CENTS) + stop.detune_cents
+        f_true = 440 * 2 ** ((m - 69) / 12)
+        celeste = 1200 * np.log2(1 + stop.detune_cents / f_true) if stop.detune_cents else 0.0   # sharp by a beat rate, not by cents
+        cents = rng.uniform(-DETUNE_CENTS, DETUNE_CENTS) * (0.3 if stop.detune_cents else 1) + celeste
         f0 = 440 * 2 ** ((m - 69 + cents / 100) / 12)
-        phase = 2 * np.pi * f0 * t
+        shared_cents, shared_level = wind_motion(start + t, seed)
+        own = WAVER_CENTS * np.sin(2 * np.pi * rng.uniform(0.15, 0.6) * t + rng.uniform(0, 2 * np.pi))
+        drift = 2 ** ((shared_cents + own) / 1200)
+        phase = 2 * np.pi * f0 * np.cumsum(drift) / SR
         if tremulant:
             phase += 2 * np.pi * f0 * (2 ** (5 / 1200) - 1) / (2 * np.pi * 6.0) * np.sin(2 * np.pi * 6.0 * t)
         tilt = max(0.0, (m - 72) / 12) * 3   # treble pipes: fewer upper harmonics
@@ -146,8 +193,14 @@ def pipe(stop: Stop, midi: int, dur: float, seed: int, tremulant: bool = False) 
             if f0 * h > SR / 2 * 0.9:
                 break
             out += 10 ** ((db - tilt * (h - 1)) / 20) * np.sin(h * phase + rng.uniform(0, 2 * np.pi))
+        for h in (1, 2):   # the breath in the tone: turbulence around the lower harmonics
+            lo, hi = f0 * h * 0.9, f0 * h * 1.1
+            if hi < SR / 2 * 0.9:
+                b = sosfilt(butter(1, [lo, hi], 'bandpass', fs=SR, output='sos'), rng.standard_normal(n))
+                out += b / (np.abs(b).max() or 1) * 10 ** ((BREATH[stop.family] - 6 * (h - 1)) / 20)
+        out *= shared_level * (1 + WAVER_LEVEL * np.sin(2 * np.pi * rng.uniform(0.2, 0.8) * t + rng.uniform(0, 2 * np.pi)))
         if stop.family in CHIFF:   # the breath as the pipe speaks, around its second harmonic
-            k = int(0.03 * SR)
+            k = min(int(0.03 * SR), n)   # a very short note (a wrong key put right at once) is all speech
             burst = rng.standard_normal(k) * np.hanning(2 * k)[k:]
             lo, hi = min(f0 * 1.5, SR / 2 * 0.8), min(f0 * 3.5, SR / 2 * 0.95)
             if hi > lo * 1.05:
@@ -157,11 +210,11 @@ def pipe(stop: Stop, midi: int, dur: float, seed: int, tremulant: bool = False) 
                    np.random.default_rng(np.random.SeedSequence([seed, midi, 7])).standard_normal(n))
     out += wind * 10 ** (WIND_DB / 20)
     # how it speaks and stops: lower pipes speak a little slower
-    attack = ATTACK[stop.family] * (1.0 + max(0, 60 - midi) / 36)
+    attack = ATTACK[stop.family] * (1.0 + max(0, 60 - midi) / 72)   # the big pipes a little slower
     env = np.ones(n)
     a = min(n, int(attack * SR))
     env[:a] = np.linspace(0, 1, a) ** 1.5
-    r = int(RELEASE * SR)
+    r = min(int(RELEASE * SR), n)
     env[n - r:] *= np.linspace(1, 0, r)
     if tremulant:
         env *= 1 + 0.12 * np.sin(2 * np.pi * 6.0 * t)
@@ -169,11 +222,37 @@ def pipe(stop: Stop, midi: int, dur: float, seed: int, tremulant: bool = False) 
     return out / peak * env * 10 ** (stop.level_db / 20) / np.sqrt(len(stop.feet))
 
 
-def swell_box(x: np.ndarray, opening: float) -> np.ndarray:
-    """The Swell division through its shutters: quieter and darker as they close."""
-    gain = 10 ** (-20 * (1 - opening) / 20)
-    cutoff = 1500 * (10 ** (opening * np.log10(10000 / 1500)))
-    return sosfilt(butter(2, min(cutoff, SR / 2 * 0.95), 'lowpass', fs=SR, output='sos'), x, axis=0) * gain
+# A closed wooden swell box is a low-pass filter: little or no loss at 30 Hz, about 35 dB at 8 kHz, fitting a
+# first-order filter cornered near 160 Hz; the sound jumps most in the first bit of opening; a wooden box is never
+# silent (Pykett, "Swell boxes and swell pedals", colinpykett.org.uk). Open, it's out of the way.
+BOX_CORNER = (160, 20000)   # Hz, shut and open
+BOX_BLOCK = 256             # samples per step as the shutters move
+BOX_ROOM = (0.0031, 0.0047, 0.08)   # the enclosure's own reflections (seconds, seconds, level shut): boxed in, faintly
+                                    # (louder, shut, their comb filtering whooshes like a phaser)
+
+
+def swell_box(x: np.ndarray, opening) -> np.ndarray:
+    """The Swell division through its shutters. opening: 0 shut .. 1 open, a number, or (times, openings)
+    for shutters that move (the organist's foot on the pedal)."""
+    if np.isscalar(opening):
+        times, values = np.array([0.0]), np.array([float(opening)])
+    else:
+        times, values = np.asarray(opening[0], float), np.asarray(opening[1], float)
+    o = np.clip(np.interp(np.arange(len(x)) / SR, times, values), 0, 1)
+    out, zi = np.empty_like(x), None
+    for i in range(0, len(x), BOX_BLOCK):
+        oc = float(o[min(i + BOX_BLOCK // 2, len(x) - 1)])
+        corner = BOX_CORNER[0] * (BOX_CORNER[1] / BOX_CORNER[0]) ** np.sqrt(oc)   # most of the change near shut
+        sos = butter(1, min(corner, SR / 2 * 0.95), 'lowpass', fs=SR, output='sos')
+        if zi is None:
+            zi = np.zeros((sos.shape[0], 2) + x.shape[1:])
+        out[i:i + BOX_BLOCK], zi = sosfilt(sos, x[i:i + BOX_BLOCK], axis=0, zi=zi)
+    shut = (1 - o)[:, None] if x.ndim == 2 else 1 - o
+    d1, d2, level = int(BOX_ROOM[0] * SR), int(BOX_ROOM[1] * SR), BOX_ROOM[2]
+    room = np.zeros_like(out)
+    room[d1:] += out[:-d1] * 0.6
+    room[d2:] += out[:-d2] * 0.4
+    return out + room * level * shut
 
 
 # Where each division stands in the case, (pan of its centre, how far its pipes
@@ -207,9 +286,18 @@ def _place_pipe(x: np.ndarray, pan: float, back: float) -> np.ndarray:
     return out
 
 
-def play(notes: list, reg: Registration, seed: int = 0, normalize: bool = True) -> np.ndarray:
+def play(notes: list, reg: Registration, seed: int = 0, normalize: bool = True, box=None) -> np.ndarray:
     """Stereo organ sound for a list of accompany.Note (voice 'pedal' or a
-    manual: 'great' / 'swell'), through the registration's couplers and box."""
+    manual: 'great' / 'swell'), through the registration's couplers and box
+    (its own setting, or box: (times, openings) as the swell pedal moves)."""
+    keys = {}   # one pipe a key: a repeated note's legato overlap would sound the pipe twice, so it ends first
+    for n in sorted(notes, key=lambda n: n.start):
+        keys.setdefault((n.voice, n.midi), []).append(n)
+    for ks in keys.values():
+        for i in range(len(ks) - 1):
+            if ks[i].end > ks[i + 1].start - 0.01:
+                ks[i] = type(ks[i])(ks[i].start, max(ks[i].start + 0.03, ks[i + 1].start - 0.01), ks[i].midi, ks[i].velocity, ks[i].voice)
+    notes = sorted((n for ks in keys.values() for n in ks), key=lambda n: n.start)
     end = max(n.end for n in notes) + RELEASE + 0.2
     total = int(end * SR)
     buses = {d: np.zeros((total, 2)) for d in DIVISIONS}
@@ -230,18 +318,19 @@ def play(notes: list, reg: Registration, seed: int = 0, normalize: bool = True) 
         for div, m in sounds + extra:
             for name in getattr(reg, div):
                 stop = DIVISIONS[div][name]
-                x = pipe(stop, m, note.end - note.start, seed, reg.tremulant and div == 'swell') * note.velocity
+                x = pipe(stop, m, note.end - note.start, seed, reg.tremulant and div == 'swell', note.start) * note.velocity
                 pan, back = case_position(m, div)
                 y = _place_pipe(x, pan, back)
                 i = int(note.start * SR)
                 j = min(total, i + len(y))
                 buses[div][i:j] += y[:j - i]
-    buses['swell'] = swell_box(buses['swell'], reg.swell_box)
+    buses['swell'] = swell_box(buses['swell'], reg.swell_box if box is None else box)
+    buses['pedal'] = buses['pedal'] * 10 ** (PEDAL_DB / 20)
     out = sum(buses.values())
     return out / max(np.abs(out).max(), 1e-9) * 0.9 if normalize else out
 
 
-def play_plan(notes: list, plan: dict, seed: int = 0) -> np.ndarray:
+def play_plan(notes: list, plan: dict, seed: int = 0, box=None) -> np.ndarray:
     """Notes played through more than one registration: each note's `reg` (its
     voice's suffix after ':', e.g. 'manual:chorale') names the registration it
     sounds with; changes happen between phrases, as an organist makes them."""
@@ -249,7 +338,7 @@ def play_plan(notes: list, plan: dict, seed: int = 0) -> np.ndarray:
     for n in notes:
         name = n.voice.split(':')[1] if ':' in n.voice else next(iter(plan))
         groups.setdefault(name, []).append(type(n)(n.start, n.end, n.midi, n.velocity, n.voice.split(':')[0]))
-    outs = [play(ns, plan[name], seed, normalize=False) for name, ns in groups.items()]   # their own levels: a fuller registration is louder
+    outs = [play(ns, plan[name], seed, normalize=False, box=box) for name, ns in groups.items()]   # their own levels: a fuller registration is louder
     n = max(len(o) for o in outs)
     total = sum(np.pad(o, ((0, n - len(o)), (0, 0))) for o in outs)
     return total / max(np.abs(total).max(), 1e-9) * 0.9

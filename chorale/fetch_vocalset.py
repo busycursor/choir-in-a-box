@@ -50,12 +50,12 @@ class _Remote(io.RawIOBase):
         d = _range(self.url, self.p, self.p + k - 1); b[:len(d)] = d; self.p += len(d); return len(d)
 
 
-def fetch(url: str, want) -> int:
+def fetch(url: str, want, out: Path = OUT) -> int:
     z = zipfile.ZipFile(io.BufferedReader(_Remote(url), buffer_size=1 << 16))
     items = [i for i in z.infolist() if not i.filename.startswith('__MACOSX') and not i.filename.endswith('/') and want(i.filename)]
 
     def one(i):
-        dst = OUT / i.filename
+        dst = out / i.filename
         if dst.exists() and dst.stat().st_size == i.file_size:
             return 0
         raw = _range(url, i.header_offset, i.header_offset + 30 + len(i.filename.encode()) + 1024 + i.compress_size)

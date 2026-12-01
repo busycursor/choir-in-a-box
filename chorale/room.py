@@ -24,7 +24,7 @@ introduce the piece first (conductor.py): the take picked for that line in
 audience/picks.json, or a new one made with ElevenLabs (listen, then pick).
 """
 import json, subprocess, sys, tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +45,7 @@ class Room:
     wet_db: float     # reverb under the dry voice at the typical distance, by loudness
 
 
+INSTRUMENT_LOW = 40   # Hz
 ROOMS = {
     'small_church': Room(decay=1.6, highpass=140, lowpass=6000, pre_ms=18, early='18|31|47:0.24|0.17|0.12', wet_db=-11),
     'church':       Room(decay=2.4, highpass=120, lowpass=5500, pre_ms=30, early='30|52|80:0.22|0.16|0.11', wet_db=-9),
@@ -186,19 +187,22 @@ def mix(stems: list[tuple[np.ndarray, Seat, str]], room: Room, phrases: list[lis
     fills a church)."""
     ir = impulse(room)
     calib = calibration(ir)
+    # Instruments ring in the room down to INSTRUMENT_LOW Hz: an organ's 16' sounds at 30-65 Hz, and its bloom
+    # is the bass you hear (the singers' reverb stops at the room's highpass, which keeps voices clear)
+    ir_low = impulse(replace(room, highpass=INSTRUMENT_LOW)) if extras else None
     if rows:
         stems = staggered(stems, rows, offset)
-    placed = balanced(stems)
-    if phrases:
+    placed = balanced(stems) if stems else []
+    if phrases and placed:
         shape = phrasing(max(len(s) for s, _ in placed), phrases, offset)
         placed = [(s * shape[:len(s)], seat) for s, seat in placed]
-    n = max([len(s) for s, _ in placed] + [len(e[0]) for e in (extras or [])]) + len(ir)
-    dry, send = np.zeros((n, 2)), np.zeros((n, 2))
+    n = max([len(s) for s, _ in placed] + [len(e[0]) for e in (extras or [])] + [0]) + len(ir)
+    dry, send, send_low = np.zeros((n, 2)), np.zeros((n, 2)), np.zeros((n, 2))
     for stem, seat in placed:
         d, send_db = place(stem, seat)
         dry[:len(d)] += d
         send[:len(d)] += d * 10 ** (send_db / 20)
-    choir_lufs = loudness(dry[:max(len(s) for s, _ in placed)])
+    choir_lufs = loudness(dry[:max(len(s) for s, _ in placed)]) if placed else LUFS   # an instrument alone: at the usual level
     for extra in (extras or []):
         stereo, seat, under_db = extra[:3]
         fills_room_db = extra[3] if len(extra) > 3 else 0.0   # a big instrument fills the building more than its seat alone would
@@ -206,9 +210,11 @@ def mix(stems: list[tuple[np.ndarray, Seat, str]], room: Room, phrases: list[lis
         send_db += fills_room_db
         d = d * 10 ** ((choir_lufs + under_db - loudness(d)) / 20)
         dry[:len(d)] += d
-        send[:len(d)] += d * 10 ** (send_db / 20)
+        send_low[:len(d)] += d * 10 ** (send_db / 20)
     gain = 10 ** ((room.wet_db + calib) / 20)
     wet = np.stack([fftconvolve(send[:, 0], ir[:, 0])[:n], fftconvolve(send[:, 1], ir[:, 1])[:n]], 1) * gain
+    if ir_low is not None:
+        wet += np.stack([fftconvolve(send_low[:, 0], ir_low[:, 0])[:n], fftconvolve(send_low[:, 1], ir_low[:, 1])[:n]], 1) * gain
     out = dry + wet
     level = min(PEAK / max(np.abs(out).max(), 1e-9), 10 ** ((LUFS - loudness(out)) / 20))
     out *= level

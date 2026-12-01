@@ -6,7 +6,7 @@ reaches it only within voices.REACH semitones of its clip's range rather
 than voices.MARGIN. The model loads once for every take. Writes
 engine/renders/audition/<id>/<part>/<voice>.wav and an index.html to listen from.
 
-Usage: python -m chorale.audition <ref> [--parts=Soprano,Bass] [--choir=<name>] [--steps=64]
+Usage: python -m chorale.audition <ref> [--parts=Soprano,Bass] [--choir=<name>] [--steps=128]
 --choir auditions only that choir's singers, each on the part they're seated in.
 """
 import html, json, os, subprocess, sys
@@ -90,4 +90,4 @@ code{{width:8em}} span{{width:9em;color:#666}}</style>
 if __name__ == '__main__':
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     opt = dict(a[2:].split('=', 1) for a in sys.argv[1:] if a.startswith('--') and '=' in a)
-    print(main(args[0], opt['parts'].split(',') if 'parts' in opt else None, int(opt.get('steps', 64)), opt.get('choir')))
+    print(main(args[0], opt['parts'].split(',') if 'parts' in opt else None, int(opt.get('steps', 128)), opt.get('choir')))

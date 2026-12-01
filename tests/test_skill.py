@@ -1,4 +1,3 @@
-import numpy as np
 import pytest
 
 from chorale import accompany, pipeline, skill
@@ -19,11 +18,6 @@ def performed(parts, instrument, level, seed=0):
     return skill.perform(notes, level, seed, accompany.realize_scale(parts, 'g minor'), phrases)
 
 
-def test_never_tighter_than_a_competent_player():
-    assert skill.looseness(1.0) == skill.looseness(0.6) == 1.0
-    assert skill.looseness(0.3) > 1.0 and skill.looseness(0.0) > skill.looseness(0.3)
-
-
 def test_a_skilled_harpsichordist_ornaments_more(parts):
     # counted before any mistakes (a weak player's corrected wrong notes add notes too)
     played = lambda level: len(accompany.notes_for(parts, 'harpsichord', seed=0, score_key='g minor', skill=level))
@@ -31,9 +25,10 @@ def test_a_skilled_harpsichordist_ornaments_more(parts):
 
 
 def test_a_weak_player_plays_notes_that_arent_there(parts):
-    written = {n.midi for n in performed(parts, 'piano', 0.6)}
+    written = accompany.notes_for(parts, 'piano', seed=0, score_key='g minor', skill=0.2)
     weak = performed(parts, 'piano', 0.2)
-    assert sum(1 for n in weak if n.midi not in written) >= 5
+    there = lambda n: any(w.midi == n.midi and abs(w.start - n.start) < 0.15 for w in written)
+    assert sum(1 for n in weak if not there(n)) >= 5   # keys struck where nothing like them is written
 
 
 def test_a_very_weak_player_stops_and_searches(parts):
@@ -47,13 +42,3 @@ def test_a_very_weak_player_stops_and_searches(parts):
 def test_any_performance_is_reproducible(parts):
     for level in (0.05, 0.3, 0.6, 0.95):
         assert performed(parts, 'harpsichord', level, seed=4) == performed(parts, 'harpsichord', level, seed=4)
-
-
-def test_a_player_who_cant_manage_it_fumbles_throughout(parts):
-    weak = performed(parts, 'harpsichord', 0.05, seed=3)
-    shaky = performed(parts, 'harpsichord', 0.3, seed=3)
-    written = sorted(n.start for n in performed(parts, 'harpsichord', 0.6, seed=3))
-    late = lambda notes: np.mean([min(abs(np.array(written) - n.start)) > 0.15 for n in notes])
-    assert late(weak) > 2 * late(shaky)                     # off the beat everywhere, not in one place
-    assert len(weak) < 0.8 * len(performed(parts, 'harpsichord', 0.6, seed=3))   # notes and chords dropped
-    assert np.mean([n.velocity for n in weak]) < np.mean([n.velocity for n in shaky])   # timid

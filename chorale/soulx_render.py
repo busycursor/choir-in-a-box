@@ -15,9 +15,16 @@ first sound at once, ignoring the silence it was given (f8's alto sang a faint
 leaves RUN_UP of silence before each phrase so that early start lands well
 clear of the singing, and this drops it.
 
+SoulX's spectrogram is integrated from noise in fixed steps; its own sampler
+takes Euler steps, which overshoot under guidance and are heard as a fast
+flutter, little dropouts, on every held note. This runs the same sampler with
+midpoint steps (midpoint_sampler), STEPS of them unless a job says otherwise.
+Each phrase sung from the score then has its notes moved onto their beats
+(ontime.py), as tightly as the job's choir "skill" (1 unless given) asks.
+
 Run by sing_parts.py with the engine as the working directory:
   python soulx_render.py <jobs.json>
-jobs.json: [{"prompt_wav", "prompt_meta", "target_meta", "out", "n_steps"?, "cfg"?, "seed"?, "gate"?, "tries"?}, ...]
+jobs.json: [{"prompt_wav", "prompt_meta", "target_meta", "out", "n_steps"?, "cfg"?, "seed"?, "gate"?, "tries"?, "skill"?}, ...]
 ("seed" offsets every phrase's seed; "gate": false leaves the lead-in as sung, to listen to;
 "tries": 1 keeps the first take even if it slips; "section": the part, for a singer in
 a section, who sits out a phrase that still slips rather than singing it wrong, unless the
@@ -30,7 +37,21 @@ import torch
 from cli.inference import build_model
 from soulxsinger.utils.file_utils import load_config
 from soulxsinger.utils.data_processor import DataProcessor
+from soulxsinger.models.modules import flow_matching
 import pitchcheck  # next to this script
+from flow_sampler import midpoint_sampler
+from ontime import ontime
+
+flow_matching.FlowMatchingTransformer.reverse_diffusion = midpoint_sampler
+
+
+class Borrowing(dict):
+    """SoulX's phoneme ids, also reading a Chinese syllable written into an English
+    note as @token (sing_parts.arpabet: vowels English lacks)."""
+    def __missing__(self, key):
+        if key.startswith('en_@'):
+            return self[key[4:]]
+        raise KeyError(key)
 
 FADE_S = 0.02
 TRIES = 3          # sings of a phrase before an octave slip is kept
@@ -41,6 +62,7 @@ ONSET_S = (0.08, 0.02)  # the next phrase fades in over this window before its f
 # 210 ms early, and a gate at 40 ms left "aud" (Whisper: "What is AI"; at 240, "God is AI")
 LEAD_GATE_S = (0.24, 0.22)
 CLICK_S = 0.05  # ...but never before this far into the phrase's audio, past the hand-over click (its first 15 ms there)
+STEPS = 128   # midpoint steps: 256 is only slightly better, by ear
 CONFIG = 'soulxsinger/config/soulxsinger.yaml'
 MODEL = 'pretrained_models/SoulX-Singer/model.pt'
 PHONESET = 'soulxsinger/utils/phoneme/phone_set.json'
@@ -52,6 +74,7 @@ def main(jobs_path):
     model = build_model(model_path=MODEL, config=config, device=device)
     sr = config.audio.sample_rate
     processor = DataProcessor(hop_size=config.audio.hop_size, sample_rate=sr, phoneset_path=PHONESET, device=device)
+    processor.phone2idx = Borrowing(processor.phone2idx)
     fade = int(FADE_S * sr)
     held = {}   # (section, phrase) -> [(out file, start sample, audio)]: left out, in case the whole section left it out
     for job in jobs:
@@ -64,7 +87,7 @@ def main(jobs_path):
                 torch.manual_seed(job.get('seed', 0) + 1000 * i + attempt)  # seeded, so a re-render is identical
                 with torch.no_grad():
                     audio = model.infer({'prompt': prompt, 'target': processor.process(json.loads(json.dumps(seg)), None)},  # it rewrites what it's given
-                                        auto_shift=False, pitch_shift=0, n_steps=job.get('n_steps', config.infer.n_steps),
+                                        auto_shift=False, pitch_shift=0, n_steps=job.get('n_steps', STEPS),
                                         cfg=job.get('cfg', config.infer.cfg), control='melody' if 'f0' in seg else 'score', use_fp16=False)
                 audio = audio.squeeze().cpu().numpy().astype(np.float32)
                 off = [] if 'f0' in seg else pitchcheck.slips(audio, sr, seg)   # sung to a pitch curve: it goes where it's told
@@ -72,6 +95,8 @@ def main(jobs_path):
                 last = attempt + 1 == job.get('tries', TRIES)
                 print(f'{job["out"]} phrase {i}: {", ".join(off)}' + ('; again' if not last else
                       ('; left out (the section carries it)' if job.get('section') else '; kept')), flush=True)
+            if 'f0' not in seg:   # its notes onto their beats (a curve already sets them)
+                audio = ontime(audio, sr, [{**seg, 'time': [0, seg['time'][1] - seg['time'][0]]}], job.get('skill', 1.0))
             n = min(len(audio), len(merged) - start)
             audio = audio[:n]
             ramp = np.linspace(0, 1, min(fade, n // 2), dtype=np.float32)

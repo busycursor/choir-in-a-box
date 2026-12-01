@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import butter, resample_poly, sosfilt
+from scipy.signal import resample_poly
 
 SR = 24000
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +24,7 @@ DAMP = {'harpsichord': 0.03, 'piano': 0.18}   # seconds a note takes to stop at 
 # layer, so the natural step between soft and loud is put back here.
 PIANO_LAYERS = [(0.45, 2, -10.0), (0.72, 3, -4.0), (1.01, 4, 0.0)]
 RELEASE_DB = -6                               # the harpsichord's key-up sound, under the note
+RESTRIKE_S = 0.015   # a key struck again stops its own last sound this fast: one string, not two copies of it
 
 
 @lru_cache(maxsize=None)
@@ -66,7 +67,14 @@ def play(notes: list, instrument: str, seed: int = 0) -> np.ndarray:
     out = np.zeros((int(end * SR), 2))
     turns = {}
     damp = int(DAMP[instrument] * SR)
-    for n in sorted(notes, key=lambda n: n.start):
+    order = sorted(notes, key=lambda n: n.start)
+    again = {}   # each note's key, struck again: when
+    by_key = {}
+    for n in order:
+        by_key.setdefault(n.midi, []).append(n)
+    for ks in by_key.values():
+        for a, b in zip(ks, ks[1:]): again[id(a)] = b.start
+    for n in order:
         turns[n.midi] = turns.get(n.midi, -1) + 1 + seed
         layer, layer_db = None, 0.0
         if instrument == 'piano':
@@ -77,6 +85,12 @@ def play(notes: list, instrument: str, seed: int = 0) -> np.ndarray:
         x = x[:held + damp].copy()
         k = min(damp, len(x))
         x[len(x) - k:] *= np.linspace(1, 0, k)[:, None]
+        if id(n) in again:   # struck again before it has died away: the new strike takes the string over
+            cut = max(1, int((again[id(n)] - n.start) * SR))
+            if cut < len(x):
+                f = min(int(RESTRIKE_S * SR), len(x) - cut)
+                x[cut:cut + f] *= np.linspace(1, 0, f)[:, None]
+                x = x[:cut + f]
         if instrument == 'piano':   # the layer's own colour, and within it a few dB by touch
             x = x * 10 ** ((layer_db + 6 * (n.velocity - 0.6)) / 20)
         i = int(n.start * SR)

@@ -2,6 +2,8 @@
 
 Put in a webpage or a score and get back a choir singing it, either in four parts or a full mixed choir. Supports multiple room and church types and can add in an audience. Multilingual, professional, and realistic. Runs entirely locally.
 
+It's a finished tool, not a model or a pipeline to assemble: `git clone`, run `scripts/install.sh`, and one command turns a score into an MP3. The singing model, the voices, the instruments and the room are all set up for you.
+
 ## Listen
 
 ### Choir alone
@@ -44,16 +46,25 @@ Any score with words is sung as written, in German or English: write your own un
 ## What it does
 
 - **Reads any score.** A MusicXML file (`.musicxml`, `.xml`, `.mxl`), a link to one, or any web page with MusicXML on it: it finds the scores on the page or in scripts, and a `#name` on the link chooses one.
-- **Sings it with real voices.** The singers are the 20 professional singers of [VocalSet](https://zenodo.org/records/1442513) (sopranos, mezzos, a countertenor, tenors, baritones, basses), sung through [SoulX-Singer](https://github.com/Soul-AILab/SoulX-Singer). Parts are mapped to range or moved through octaves to build the correct mix.
+- **Sings in the score's language.** German, English, French, Latin, Spanish, Italian, Dutch, Swedish, or any language espeak-ng knows: the language is told from the lyrics, or given with `--lang`.
+- **Sings it with real voices.** The singers are the 20 professional singers of [VocalSet](https://zenodo.org/records/1442513) (sopranos, mezzos, a countertenor, tenors, baritones, basses), sung through [SoulX-Singer](https://github.com/Soul-AILab/SoulX-Singer). Also the four singers of the professional quartet [Cantoría](https://zenodo.org/records/5851070) (`cn-soprano`, `cn-alto`, `cn-tenor`, `cn-bass`). Parts are mapped to range or moved through octaves to build the correct mix.
 - **Performance variation.** Slowing into fermatas, longer ending. Phrases swell and ease into cadence, and singers take breaths at different moments.
+- **Sings the dynamics.** Each voice follows its own written dynamics, hairpins, *cresc.* and *subito*: louder and brighter as it grows, darker as it softens. A score whose voices enter one after another sings each with its own words, and where sopranos and altos (or tenors and basses) share a staff, each voice sings its line from it.
+- **Notes on the beat.** Every note a singer sings is moved onto its beat afterwards, as tightly as the choir's skill asks, so a fine quartet starts together.
 - **Venue variation.** Singers are placed spatially in a choir formation: sopranos to basses left to right, men a row behind, a section spread across its place.
-- **Optionally, with an accompaniment.** An organ, a harpsichord or a piano plays with the choir, read from the score: a continuo part where there is one (figured bass realized by the period rules), or the chorale's own harmony. The organ is synthesized, with stops, couplers, a swell box and registrations that change with the music's form; the harpsichord and piano are sampled, played with arpeggiation, ornaments and phrasing. A skill setting makes the player anything from a virtuoso to someone who loses their place. Each stands in the room with the choir: the organ in the gallery, the others by the basses.
+- **Optionally, with a real continuo player.** An organ, a harpsichord or a piano plays with the choir, and nobody has to write the part. It realizes the figured bass the way a Baroque keyboard player would: where the score has figures it reads them, and where it has none (a chorale) it hears the harmony in the choir's own voices, then picks a right hand that moves smoothly, stays under the tune and never breaks the voice-leading rules (no parallel fifths or octaves, the leading note never doubled). Every seed is a different correct realization. Then it *plays*, not sequences:
+  - **The organist** chooses registrations from the music's form, bright flutes for the first statement, something softer when the tune repeats, full principals for the last verse, and lifts before each phrase, ties common tones and lands chords a hair behind the beat like someone listening to the singers. The organ itself is built pipe by pipe: principals, flutes, strings, reeds, mixtures, couplers, a celeste, a tremulant and a swell box that darkens as it shuts, with every pipe placed in its case.
+  - **The harpsichordist** rolls chords (wider at cadences), breaks long chords across the beat, fills thirds with passing notes, drops in acciaccaturas and mordents, trills into every cadence and, when it's a good one, sweeps a run into the cadence.
+  - **The pianist** shapes each phrase, lets the tune sing out a few milliseconds ahead, rolls cadences, pedals through each harmony and doubles the last bass an octave down, across three recorded dynamic layers.
+  - **It follows the choir's tempo**, holding fermatas and easing into cadences with them, and stands in the room: the organ up in the gallery, the harpsichord and piano by the basses. A skill setting runs it from a virtuoso to someone who loses their place, and the choir and player react to each other.
+  - **Or the score's own part, as written.** When the score has a keyboard part (Fauré's organ part, a hymn's piano), that is what's played, with a player's movement. The organist registers it by the music's period (a terraced Baroque organ, or a Cavaillé-Coll with its swell box doing the dynamics), changing stops only between the piece's sections and only in a pause, as an organist must; the console is heard: drawstops, the swell pedal, the key action, the wind. The pianist voices the tune over the rest and pedals as the score marks it, or through its legato writing.
+  - **A real player's body.** Every fault comes from what the music asks of two hands and two feet: a stretch, a leap in the time there is, a pace, the reading. A fine player plays anything a human can, nearly perfectly; a weaker one fails in the hard places first, misreads, cracks a landing, and below a point can't play it at all.
 - **Optionally, sung badly.** A choir skill setting goes from a fine choir down through pitchy, wrong and hunted-for notes, mispronunciation and missed cues, to losing the place and collapsing until one brave part finds an entrance; at 0 the piece falls apart for good. With an accompaniment, the two react to each other: a good accompanist plays on through a collapse, a poor one gives up with the choir or can even start the collapse.
-- **Optionally, in front of an audience.** The stage settling, a conductor's baton, people shifting and the odd cough between phrases, applause at the end, set by how lively they are. Some people may accidentally clap between movements. The conductor (cloud-only) can introduce the piece first.
+- **Optionally, in front of an audience.** The stage settling, a baton tap, people shifting and the odd cough between phrases, applause at the end, set by how lively they are. Some people may accidentally clap between movements.
 
 ## Install
 
-Built and tested on an Apple Silicon Mac with GPU. Needs testing on NVIDIA GPU; should work or be easily adaptable. Needs [uv](https://docs.astral.sh/uv/) and, on a Mac, [Homebrew](https://brew.sh):
+Needs [uv](https://docs.astral.sh/uv/) and, on a Mac, [Homebrew](https://brew.sh):
 
 ```bash
 git clone https://github.com/busycursor/choir-in-a-box.git
@@ -61,7 +72,21 @@ cd choir-in-a-box
 scripts/install.sh
 ```
 
-It installs espeak-ng and ffmpeg, SoulX-Singer (its code, a Python environment and its 2.6 GB model, plus the Whisper model it uses) the VocalSet singers (about 220 MB of their recordings) and the sampled harpsichord and piano (about 850 MB), all into `engine/`, then runs the tests. About 5 GB in all.
+### What the installer does
+
+`scripts/install.sh` is a short, plain script; read it before you run it. In order:
+
+1. **System tools:** espeak-ng (pronunciation) and ffmpeg (audio), through Homebrew on a Mac or `apt-get` (with `sudo`) on Linux, only if they're missing.
+2. **SoulX-Singer:** clones its code at a pinned revision into `engine/soulx`, makes a Python 3.10 environment there with `uv`, installs the pinned packages in `requirements.txt`, and downloads its 2.6 GB model from Hugging Face. The Whisper model it uses and the CMU pronouncing dictionary go to their usual caches in your home folder.
+3. **Voices:** the VocalSet singers (about 220 MB of their recordings, from Zenodo) and the Cantoría quartet (about 25 MB, from Zenodo), each turned into voice prompts.
+4. **Instruments:** the sampled harpsichord and piano (about 850 MB, from the Versilian Community Sample Library on GitHub). Only the harpsichord and piano accompaniments use them; the organ is synthesized.
+5. **Tests:** the offline test suite, to show it all works.
+
+About 5 GB in all, nearly all of it in `engine/`, which git ignores. Each step is an ordinary command you can run on its own instead, and a download that's already there is skipped. Nothing phones home: once installed, rendering runs entirely on your machine (it goes online only to fetch a score you give it as a link).
+
+### Hardware
+
+It runs SoulX-Singer on an NVIDIA GPU if there is one (CUDA), then on Apple Silicon's GPU, then on the CPU. It's been developed on Apple Silicon Macs; if you run it on NVIDIA or Linux, reports and fixes are welcome.
 
 ## Use
 
@@ -71,12 +96,11 @@ P=engine/soulx/.venv/bin/python
 $P -m chorale path/to/score.musicxml                          # full choir, large church
 $P -m chorale https://example.org/page-with-scores#piece-name --audience
 $P -m chorale score.musicxml --choir=quartet --venue=small_church --audience=0.9
-$P -m chorale score.musicxml --audience --conductor          # he introduces it first
 $P -m chorale https://example.org/page-with-scores --all     # every score on the page
 $P -m chorale score.musicxml --accompaniment=organ           # with an organ (or harpsichord, piano)
 ```
 
-Output goes to `engine/renders/<name>/`. No optimization at this time, on M4 Pro render speed is about 0.3x realtime, per singer, so rendering as many as 18 can take awhile. For remixing existing parts, `--mix-only` re-mixes a finished render without regeneration.
+Output goes to `engine/renders/<name>/`. Rendering can be quick or slow depending on your GPU, the length of the piece, how many singers sing it (a quartet is 4, the full choir up to 18) and `--steps`: lower it for a quick draft. `--mix-only` re-mixes a finished render (room, audience, accompaniment) without singing it again, and `--guide` renders the whole arrangement with a synthesized guide voice in about a minute, to hear before a long render.
 
 | Option | |
 |---|---|
@@ -84,17 +108,19 @@ Output goes to `engine/renders/<name>/`. No optimization at this time, on M4 Pro
 | `--venue=small_church\|church\|large_church\|larger_church` | the room and the size of the crowd |
 | `--audience[=0.35]` | a live audience, from 0 (nobody) to 1 (badly behaved) |
 | `--applause=applause\|applause_hesitant\|applause_finale` | polite, hesitant, or cheering |
-| `--conductor[="his line"]` | the conductor speaks first (ElevenLabs only) |
 | `--literal` | sing exactly what's written, no interpretation |
-| `--bpm=N`, `--lang=de\|en` | tempo (else the score's, or default 72) and language (else told from the lyrics) |
+| `--bpm=N`, `--lang=<code>` | tempo (else the score's, or default 72) and the lyrics' language as an espeak-ng code, e.g. `de`, `en`, `fr`, `la`, `es`, `it`, `nl`, `sv` (else told from the lyrics) |
 | `--stop=<bar>.<beat>` | everyone ends together there, held: for a canon that would go round forever |
 | `--seed=N` | a different audience on the same performance |
 | `--accompaniment=organ\|harpsichord\|piano` | an instrument plays with the choir, from the score |
-| `--accompaniment-style=continuo\|doubling` | realize the continuo (organ and harpsichord's default) or play the voices' parts (piano's default) |
+| `--accompaniment-style=written\|continuo\|doubling` | play the score's own keyboard part (the default when it has one), realize the continuo (organ and harpsichord's default otherwise) or play the voices' parts (piano's default otherwise) |
+| `--organ-style=baroque\|french_romantic` | the organ's period for a written part (else told from the composer) |
 | `--registration=continuo\|continuo_bright\|chorale\|soft\|plenum\|reed` | organ: one registration throughout, instead of changing with the form |
 | `--choir-skill=1.0` | the choir: 1 (the default) a fine choir; 0.6 a competent one; below that pitchy, below about 0.45 wrong and hunted-for notes, mispronunciation and missed cues, below 0.2 losing the place, below 0.15 collapsing until one part finds an entrance, at 0 falling apart for good. Below 0.6 each singer is sung twice (a take, then its pitch with the faults), and it's fixed once sung |
-| `--accompaniment-skill=1.0` | the accompanist: 1 (the default) a fine player, with ornaments and flourishes; 0.6 a competent one; below about 0.45 wrong notes and fumbles; near 0 someone who can't really play it: late, falling behind, notes dropped and mostly wrong, and a stop to find the place |
+| `--accompaniment-skill=1.0` | the accompanist: 1 (the default) plays anything a human can, nearly perfectly; lower, the player's limits shrink and the hard places go first (late, uneven, wrong keys, notes dropped, misreadings), the opening played best and a weak player getting worse; near 0 the piece is beyond them, and alone they give up partway |
 | `--skill=N` | both skills at once |
+| `--steps=128` | SoulX's sampling steps (midpoint steps, see how-it-works); fewer for a quick draft, at the cost of a flutter on held notes |
+| `--guide` | every part sung on "ah" by a synthesized guide voice instead of SoulX: the whole arrangement in about a minute, to hear before a long render |
 | `--dry-run` | part mapping only |
 
 ## How it works
@@ -104,9 +130,9 @@ Score → parts (`score_parts.py`: repeats, lyrics laid on every part, pronuncia
 ## Credits
 
 - Singing: [SoulX-Singer](https://github.com/Soul-AILab/SoulX-Singer) (Apache 2.0)
-- Voices: [VocalSet](https://zenodo.org/records/1442513), Wilkins, Seetharaman, Wahl and Pardo, ISMIR 2018, and its note annotations, [Annotated-VocalSet](https://zenodo.org/records/7061507), Faghih and Timoney, *Applied Sciences* 2022. (All CC BY 4.0)
+- Voices: [VocalSet](https://zenodo.org/records/1442513), Wilkins, Seetharaman, Wahl and Pardo, ISMIR 2018, and its note annotations, [Annotated-VocalSet](https://zenodo.org/records/7061507), Faghih and Timoney, *Applied Sciences* 2022. Also [Cantoría](https://zenodo.org/records/5851070), Cuesta, Gómez et al., Music Technology Group, Universitat Pompeu Fabra, 2022. (All CC BY 4.0)
 - Harpsichord and piano: the [Versilian Community Sample Library](https://github.com/sgossner/VCSL) (CC0), downloaded by the installer.
-- SFX and conductor are ElevenLabs.
+- Audience sounds: recorded takes made with ElevenLabs, shipped in `assets/`.
 
 ## Find this
 
@@ -114,4 +140,4 @@ An open-source AI choir: singing voice synthesis that turns sheet music (MusicXM
 
 ## License
 
-MIT, (c) 2026 BusyCursor: free to use and modify, keeping the copyright notice. SoulX-Singer and VocalSet keep their own licenses (above).
+MIT, (c) 2026 BusyCursor: free to use and modify, keeping the copyright notice. SoulX-Singer, VocalSet and Cantoría keep their own licenses (above).

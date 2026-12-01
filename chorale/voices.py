@@ -61,11 +61,11 @@ def all_voices() -> list[Voice]:
     return [load(p.stem) for p in sorted(INDEX.glob('*.json'))]
 
 
-def check_range(v: Voice, midis: list[int]) -> int:
+def check_range(v: Voice, midis: list[int], ceiling: int = CEILING) -> int:
     """The octave shift (0, then -12/+12) that keeps every note within the
     voice's range; RangeError naming the notes if none does."""
     reach = REACH if v.reach is None else v.reach
-    lo, hi = v.low - reach, min(v.high + reach, CEILING)
+    lo, hi = v.low - reach, min(v.high + reach, ceiling)
     notes = sorted(set(midis))
     for shift in (0, -12, 12):
         if all(lo <= m + shift <= hi for m in notes):

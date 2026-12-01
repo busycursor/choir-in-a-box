@@ -31,9 +31,7 @@ in, sung again in melody mode.
 Each singer errs on their own (seeded per singer), so a section covers its
 members' slips the way a real one does; all of it seeded and reproducible.
 """
-import json
 import zlib
-from pathlib import Path
 
 import numpy as np
 

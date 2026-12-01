@@ -11,7 +11,7 @@ note with no text before it rests. Chord symbols are skipped.
 
 Usage (from the repo root):
   engine/soulx/.venv/bin/python chorale/score_parts.py <score> <parts.json> \\
-      [--bpm=72] [--parts=Soprano,Alto,Tenor,Bass] [--text=Soprano] [--lang=de|en] [--intro=2] [--rubato] [--swing] [--literal]
+      [--bpm=72] [--parts=Soprano,Alto,Tenor,Bass] [--text=Soprano] [--lang=de|en|fr|la|...] [--intro=2] [--rubato] [--swing] [--literal]
       [--stop=<bar>.<beat>] [--transpose=<semitones>]
 Timing (timing.py): --intro=N leaves N bars of silence first, for an accompaniment
 (the first full bars; a pickup comes in on the intro's last beats); --swing
@@ -34,11 +34,12 @@ singer would and the beat doesn't move; sing_parts.py splits phrases there.
 
 Writes {lang, parts: {part: [[midi|null, seconds, word|null, phonemes|null,
 type, syllable, syllables]]}}: type 1 rest, 2 a syllable's first note, 3 it
-continues; phonemes are espeak IPA for German, SoulX ARPAbet (en_...) for
-English. A breath is a rest whose word is "<breath>".
+continues; phonemes are SoulX ARPAbet (en_...) for English, espeak-ng IPA for
+any other language. A breath is a rest whose word is "<breath>".
 """
 import json, os, re, subprocess, sys  # noqa: E401
-from music21 import converter, note as m21note, chord as m21chord, harmony
+from music21 import converter, note as m21note, chord as m21chord, harmony, dynamics as m21dynamics, instrument as m21instrument, \
+    expressions as m21expressions, tempo as m21tempo, articulations as m21articulations
 
 args = [a for a in sys.argv[1:] if not a.startswith('--')]
 opt = {a[2:].split('=')[0]: a.split('=', 1)[1] for a in sys.argv[1:] if a.startswith('--') and '=' in a}
@@ -61,13 +62,33 @@ names = [p.partName for p in score.parts]
 timeline = data.get('timeline')
 if not timeline:
     score = score.expandRepeats()
-BPM = float(opt.get('bpm') or data.get('bpm') or 72)
-GERMAN = re.compile(r"[äöüßÄÖÜ]|\b(und|der|die|das|ich|nicht|mich|uns|mit|sein|ist|dein|mein|herr|gott)\b", re.I)
+def marked_bpm():
+    """The score's own tempo mark, in quarters a minute (what it says, else what it plays at)."""
+    mark = next(iter(score.recurse().getElementsByClass(m21tempo.MetronomeMark)), None)
+    n = mark and (mark.number or mark.numberSounding)
+    return n * mark.referent.quarterLength if n else None
+BPM = float(opt.get('bpm') or data.get('bpm') or marked_bpm() or 72)
+# Each language's commonest short words (and letters only it uses), to tell the lyrics' language
+MARKERS = {
+    'de': r"[äöüß]|\b(und|der|die|das|ich|nicht|mich|uns|mit|sein|ist|dein|mein|herr|gott)\b",
+    'fr': r"[çœ]|\b(le|les|des|et|est|une|dans|pour|qui|sur|pas|du|au|avec|je|nous|vous|mon|ton|notre|seigneur|dieu)\b",
+    'es': r"[ñ¿¡]|\b(el|los|las|y|que|del|en|una|por|con|para|mi|tu|su|señor|dios)\b",
+    'it': r"\b(il|gli|che|di|della|del|per|con|non|si|mi|ti|è|signore|dio)\b",
+    'la': r"\b(et|est|cum|qui|quae|quod|deus|dominus|domine|sanctus|gloria|pater|nobis|tibi|amen|in excelsis)\b",
+    'nl': r"\b(het|een|en|van|ik|niet|dat|die|op|met|voor|zijn|heer|god)\b",
+    'pt': r"[ãõ]|\b(os|as|não|um|uma|para|com|meu|senhor|deus)\b",
+    'sv': r"[å]|\b(och|att|det|som|är|på|för|med|jag|inte|till|herre|gud)\b",
+    'en': r"\b(the|and|of|to|is|you|that|it|for|my|with|on|be|thy|thee|lord|god)\b",
+}
+# espeak-ng voices, where the code isn't one: church Latin is sung as Italian reads it ("pacem" is pa-chem)
+ESPEAK = {'la': 'it'}
 def language():
-    """German or English, from the lyrics (a chorale timeline is German)."""
+    """The lyrics' language, by which language's common words they use most (a chorale timeline is German)."""
     if timeline: return 'de'
-    words = ' '.join(l.text or '' for n in score.recurse().notes if isinstance(n, m21note.Note) for l in n.lyrics)
-    return 'de' if len(GERMAN.findall(words)) >= max(3, len(words.split()) // 20) else 'en'
+    words = ' '.join(l.text or '' for n in score.recurse().notes if isinstance(n, m21note.Note) for l in n.lyrics).lower()
+    hits = {lang: len(re.findall(pat, words)) for lang, pat in MARKERS.items()}
+    best = max(hits, key=lambda k: (hits[k], k == 'en'))
+    return best if hits[best] >= max(3, len(words.split()) // 20) else 'en'
 LANG = opt.get('lang') or language()
 BREATH = 0.5
 BREATH_S, BREATH_MIN_BEATS = 0.25, 1.5  # a line-end breath, taken from a held note at least this long
@@ -110,7 +131,84 @@ def performed(evs):
             out.append((play + off - start, beats, midi, text, syl, ferm))
     return out
 
-parts = {p.partName: performed(score_events(p)) for p in score.parts if p.partName in SUNG}
+# A staff two voices share (SA, TB, "Women", "Men"): where the voices' own parts rest, a quartet sings it from
+# there, the upper voice the chord's top note and the lower its bottom (one note: both sing it), with its words
+SHARED_STAVES = [(re.compile(r'^(s\.?\s*a\.?|soprano\s*(and|&|/|\+)?\s*alto|women|ladies|upper voices)$', re.I), ('Soprano', 'Alto')),
+                 (re.compile(r'^(t\.?\s*b\.?|tenor\s*(and|&|/|\+)?\s*bass|men|lower voices)$', re.I), ('Tenor', 'Bass'))]
+def shared_events(part, top):
+    """The upper (top) or lower voice's line through a shared staff, as its singer reads it: at each moment
+    the highest (or lowest) note sounding, whichever of the staff's layers it's in, held until that voice's
+    next note; with the words written there."""
+    sounding = []   # (start, end, midi, words, fermata); a tied note continues its pitch (ties joined here, not by
+                    # stripTies, which on a staff of two layers joins one layer's note to the other's)
+    for n in sorted(part.flatten().notes, key=lambda n: float(n.offset)):
+        if isinstance(n, harmony.ChordSymbol): continue
+        lyrics = {(l.number or 1): (l.text, l.syllabic) for l in n.lyrics}
+        a, b = float(n.offset), float(n.offset) + float(n.quarterLength)
+        ferm = any(e.classes[0] == 'Fermata' for e in n.expressions)
+        for p in n.pitches:
+            tied = n.tie is not None and n.tie.type in ('stop', 'continue')
+            k = next((i for i, x in enumerate(sounding) if tied and x[2] == p.midi and abs(x[1] - a) < 1e-6), None)
+            if k is not None:
+                x = sounding[k]; sounding[k] = (x[0], b, x[2], x[3], x[4] or ferm)
+            elif not any(x[0] == a and x[2] == p.midi for x in sounding):   # the same note in both layers: once
+                sounding.append((a, b, p.midi, lyrics, ferm))
+    onsets = sorted({a for a, *_ in sounding})
+    line, held = [], None   # held: the note the voice is on
+    for k, t in enumerate(onsets):
+        here = [x for x in sounding if x[0] <= t < x[1]]   # everything sounding now, struck now or held
+        pick = (max if top else min)(here, key=lambda x: x[2])
+        nxt = onsets[k + 1] if k + 1 < len(onsets) else pick[1]
+        if pick is held:   # still on the same note while another layer moves: it carries on
+            o, b0, *rest = line[-1]
+            line[-1] = (o, min(pick[1], nxt) - o, *rest)
+            continue
+        line.append((t, min(pick[1], nxt) - t, pick[2], pick[3] if pick[0] == t else {}, pick[4]))
+        held = pick
+    return line
+def fill_rests(own, shared):
+    """A voice's own notes, and the shared staff's where it rests; what's left between them, rests."""
+    notes = [e for e in own if e[2] is not None]
+    free = lambda o, b: not any(x[0] < o + b - 1e-6 and o < x[0] + x[1] - 1e-6 for x in notes)
+    notes = sorted(notes + [e for e in shared if e[2] is not None and free(e[0], e[1])], key=lambda e: e[0])
+    out, t = [], 0.0
+    for e in notes:   # one line: a note that would overlap the one before starts where that one ends
+        if e[0] + e[1] <= t + 1e-6: continue
+        if e[0] > t + 1e-6: out.append((t, e[0] - t, None, {}, False))
+        start = max(e[0], t)
+        out.append((start, e[0] + e[1] - start, *e[2:])); t = e[0] + e[1]
+    end = max([e[0] + e[1] for e in own] + [t])
+    if end > t + 1e-6: out.append((t, end - t, None, {}, False))
+    return out
+raw = {p.partName: score_events(p) for p in score.parts if p.partName in SUNG}
+for sp in score.parts:
+    for pattern, (upper, lower) in SHARED_STAVES:
+        if sp.partName and pattern.match(sp.partName.strip()) and sp.partName not in SUNG:
+            for voice, top in ((upper, True), (lower, False)):
+                if voice in raw: raw[voice] = fill_rests(raw[voice], shared_events(sp, top))
+def borrow_words(raw):
+    """A voice with notes but no words, after a rest, sings the words of a voice singing on the same beats (an
+    edition writes a homophonic passage's words once, as on the SA staff for TB), until its own words return."""
+    out = {}
+    for name, evs in raw.items():
+        others = {}
+        for other, oevs in raw.items():
+            if other == name: continue
+            for o, b, m, lyr, f in oevs:
+                if m is not None and lyr: others.setdefault(round(o, 4), lyr)
+        filled, borrowing = [], False
+        for o, b, m, lyr, f in evs:
+            if m is None:
+                borrowing = True
+            elif lyr:
+                borrowing = False
+            elif borrowing and round(o, 4) in others:
+                lyr = others[round(o, 4)]
+            filled.append((o, b, m, lyr, f))
+        out[name] = filled
+    return out
+raw = borrow_words(raw)
+parts = {name: performed(evs) for name, evs in raw.items()}
 # Parts nobody sings (a continuo line, an organ part) are kept for the
 # accompaniment: their lowest note where they play chords
 def bass_events(part):
@@ -122,6 +220,80 @@ def bass_events(part):
         out.append((float(n.offset), float(n.quarterLength), midi, {}, any(e.classes[0] == 'Fermata' for e in n.expressions)))
     return out
 INSTRUMENTS = {p.partName: performed(bass_events(p)) for p in score.parts if p.partName not in SUNG and p.partName}
+
+# A keyboard part the score writes out (an organ or piano accompaniment, both
+# staves) is kept note for note, each with the dynamic written over it, for
+# the accompaniment to play as written. A keyboard part is one marked as a
+# keyboard instrument or named like one; an instrument doubling the voices (a
+# horn, an oboe) isn't one, and a part with words is sung.
+KEYBOARD = re.compile(r'organ|orgue|orgel|piano|klavier|harpsichord|cembalo|clavecin|keyboard|harmonium|accomp', re.I)
+def is_keyboard(part):
+    inst = part.getInstrument(returnDefault=False)
+    return (isinstance(inst, m21instrument.KeyboardInstrument) or bool(KEYBOARD.search(part.partName or ''))) \
+        and part.partName not in SUNG and not has_lyrics(part)
+ARTICULATION = [(m21articulations.Staccatissimo, 'staccatissimo'), (m21articulations.Staccato, 'staccato'),
+                (m21articulations.Spiccato, 'staccato'), (m21articulations.Tenuto, 'tenuto'),
+                (m21articulations.StrongAccent, 'accent'), (m21articulations.Accent, 'accent')]
+def articulation(n):
+    return next((name for cls, name in ARTICULATION if any(isinstance(a, cls) for a in n.articulations)), '')
+def written_events(part):
+    """Every note of the part, a chord's each pitch, with the dynamic in force and its articulation; they ride
+    in performed()'s text and syllable slots, so a timeline's bars map them like a lyric."""
+    marks = sorted((float(d.getOffsetInHierarchy(part)), d.value) for d in part.recurse().getElementsByClass(m21dynamics.Dynamic))
+    out = []
+    for n in part.flatten().stripTies().notes:
+        if isinstance(n, harmony.ChordSymbol): continue
+        dyn = next((v for o, v in reversed(marks) if o <= float(n.offset) + 1e-6), 'mf')
+        ferm = any(e.classes[0] == 'Fermata' for e in n.expressions)
+        for p in n.pitches:
+            out.append((float(n.offset), float(n.quarterLength), p.midi, {1: (dyn, articulation(n))}, ferm))
+    return sorted(out, key=lambda e: (e[0], e[2]))
+# Each part's expression marks, in score quarters: dynamics, hairpins, and the
+# words (cresc., dim., subito, dolce, marcato, rall., a tempo), for the
+# accompaniment's shape (expression.py) and the tempo's slowings
+def where(el):
+    """An element's score position, through its bar if the score has lost track of it."""
+    try:
+        return float(el.getOffsetInHierarchy(score))
+    except Exception:
+        m = el.getContextByClass('Measure')
+        return float(m.offset + el.offset) if m is not None else None
+def marks_of(part):
+    dyn = [[float(d.getOffsetInHierarchy(score)), d.value] for d in part.recurse().getElementsByClass(m21dynamics.Dynamic)]
+    pins = []
+    for sp in part.recurse().getElementsByClass(m21dynamics.DynamicWedge):
+        first, last = sp.getFirst(), sp.getLast()
+        if first is None or last is None: continue
+        a, b = where(first), where(last)
+        if a is None or b is None: continue
+        b += float(last.quarterLength)
+        pins.append([a, max(b, a), 'cresc' if isinstance(sp, m21dynamics.Crescendo) else 'dim'])
+    words = [[float(w.getOffsetInHierarchy(score)), w.content.strip().lower()] for w in part.recurse().getElementsByClass(m21expressions.TextExpression)
+             if w.content and w.content.strip()]
+    return {'dynamics': sorted(dyn), 'hairpins': sorted(pins), 'words': sorted(words)}
+KEYS = {}   # each part's own key: two staves of one instrument share a name ("Organ", "Organ 2")
+for p in score.parts:
+    name, k = p.partName or 'Part', 2
+    while name in KEYS.values(): name, k = f'{p.partName or "Part"} {k}', k + 1
+    KEYS[id(p)] = name
+MARKS = {} if timeline else {KEYS[id(p)]: marks_of(p) for p in score.parts}
+SLOW_WORDS = {'molto rall': 0.3, 'molto rit': 0.3, 'poco rall': 0.12, 'poco rit': 0.12, 'rall': 0.2, 'rit': 0.2, 'allarg': 0.2}
+def slowings(total_q):
+    """(start, end, by) for each rall./rit. written anywhere: to the next a tempo or tempo mark, else the end."""
+    words = sorted({(q, w) for m in MARKS.values() for q, w in m['words']})
+    tempo_at = sorted(float(t.getOffsetInHierarchy(score)) for t in score.recurse().getElementsByClass(m21tempo.MetronomeMark))
+    out = []
+    for q, w in words:
+        by = next((v for k, v in SLOW_WORDS.items() if k in w), None)
+        if by is None or any(abs(q - a) < 1e-6 for a, _, _ in out): continue
+        ends = [x for x, w2 in words if x > q and 'a tempo' in w2] + [t for t in tempo_at if t > q]
+        out.append((q, min(ends, default=total_q), by))
+    return out
+WRITTEN = {KEYS[id(p)]: performed(written_events(p)) for p in score.parts if is_keyboard(p)}
+# The keyboard part's pedal marks, [start, end] in quarters: where the score says when to pedal
+PEDAL = sorted([where(sp.getFirst()), where(sp.getLast()) + float(sp.getLast().quarterLength)]
+               for p in score.parts if is_keyboard(p) for sp in p.recurse().getElementsByClass(m21expressions.PedalMark)
+               if sp.getFirst() is not None and sp.getLast() is not None and where(sp.getFirst()) is not None and where(sp.getLast()) is not None)
 # Figured bass where the score encodes it: [quarter offset, figures as written]
 FIGURES = [[float(f.getOffsetInHierarchy(score)), f.notation.notationColumn if hasattr(f.notation, 'notationColumn') else str(f.notationString)]
            for f in score.recurse() if 'FiguredBassIndication' in f.classes]
@@ -145,6 +317,7 @@ if 'stop' in opt:
         return kept
     parts = {name: cut(evs) for name, evs in parts.items()}
     INSTRUMENTS = {name: cut(evs) for name, evs in INSTRUMENTS.items()}
+    WRITTEN = {name: cut(evs) for name, evs in WRITTEN.items()}
     FIGURES = [f for f in FIGURES if f[0] <= stop_q + 1e-6]
 
 # Every part's notes in quarters, as performed: what an accompaniment plays from
@@ -167,12 +340,13 @@ to_check = {}  # word -> why it needs an ear
 
 _cmu = _g2p = None
 def phonemes(word: str) -> str:
-    """German: espeak-ng IPA. English: the song's .say file, then CMUdict, then g2p_en."""
+    """English: the song's .say file, then CMUdict, then g2p_en. Any other language: espeak-ng's IPA
+    for it (sing_parts.arpabet spells that in English phonemes)."""
     global _cmu, _g2p
     if LANG != 'de' and word.lower() in SAY:
         return SAY[word.lower()]
-    if LANG == 'de':
-        r = subprocess.run(['espeak-ng', '-v', 'de', '-q', '--ipa', word], capture_output=True, text=True).stdout
+    if LANG != 'en':
+        r = subprocess.run(['espeak-ng', '-v', ESPEAK.get(LANG, LANG), '-q', '--ipa', word], capture_output=True, text=True).stdout
         return re.sub(r'\s', '', r)
     if _cmu is None:
         import nltk
@@ -217,13 +391,19 @@ def lyric_of(evs):
     return words, word_at, syl_at, line_ends, sorted(word_at)
 
 # A chorale lays the text part's words on every part; a cast each sings their own
-OWN = 'text' not in opt and 'Soprano' not in SUNG and len(SUNG) > 1
+def first_word(evs):
+    return next((off for off, beats, midi, text, *_ in evs if midi is not None and text), None)
+# Each part sings its own words where it has them and enters on its own (a canon; a motet whose voices come in one
+# after another): laying one part's words on the rest would silence them until that part came in
+entries = [first_word(parts[p]) for p in SUNG]
+OWN = 'text' not in opt and len(SUNG) > 1 and (
+    'Soprano' not in SUNG or (all(e is not None for e in entries) and max(entries) - min(entries) > 1.0))
 words, word_at, syl_at, line_ends, onsets = lyric_of(parts[TEXT])
 breaths = sorted({off + beats for off, beats, midi, *_, ferm in parts[TEXT] if ferm})
 sec = 60 / BPM
 ts = score.parts[0].flatten().getElementsByClass('TimeSignature').first()
 bar_q = ts.barDuration.quarterLength if ts else 4.0
-total_q = max((off + beats for evs in parts.values() for off, beats, *_ in evs), default=0.0)
+total_q = max((off + beats for evs in [*parts.values(), *WRITTEN.values()] for off, beats, *_ in evs), default=0.0)   # an accompaniment can outlast the voices
 # The intro's bars start at the first bar line on or after the first sung note
 first_sung = min((off for evs in parts.values() for off, _, midi, *_ in evs if midi is not None), default=0.0)
 bar_lines = sorted({float(m.offset) for m in score.parts[0].getElementsByClass('Measure')} | {total_q})
@@ -231,7 +411,8 @@ entry_q = next(b for b in bar_lines if b >= first_sung - 1e-6)
 fermatas = sorted({(off, off + beats) for off, beats, midi, *_, ferm in parts[TEXT] if ferm and midi is not None})
 interpret = fermatas and not ({'literal', 'rubato'} & flags)
 tm = TempoMap(BPM, bar_q, total_q, int(opt.get('intro', 0)), 'rubato' in flags,
-              {b: BREATH * sec for b in breaths}, entry_q, 'swing' in flags, fermatas if interpret else None)
+              {b: BREATH * sec for b in breaths}, entry_q, 'swing' in flags, fermatas if interpret else None,
+              [] if 'literal' in flags else slowings(total_q))
 # The phrases, in seconds: each runs from its first note (after the breath
 # that ends the one before) to the end of its fermata
 phrase_ends = [b for _, b in fermatas] or [total_q]
@@ -286,7 +467,8 @@ for pname, evs in parts.items():
         notes.insert(i + 1, [None, take, '<breath>', None, 1, None, None])
     result[pname] = notes
 json.dump({'title': TITLE, 'composer': COMPOSER, 'bpm': BPM, 'lang': LANG, 'timing': tm.to_json(), 'phrases': phrases,
-           'sung': SUNG, 'events': EVENTS, 'figures': FIGURES, 'fermatas_q': FERMATA_Q, 'parts': result},
+           'sung': SUNG, 'events': EVENTS, 'written': {n: [[o, b, m, d, a or ''] for o, b, m, d, a, *_ in evs if m is not None] for n, evs in WRITTEN.items()}, 'marks': MARKS,
+           'pedal': PEDAL, 'figures': FIGURES, 'fermatas_q': FERMATA_Q, 'parts': result},
           open(out, 'w'), ensure_ascii=False, indent=1)
 print(out, LANG, f'{BPM:g} bpm', {p: len(n) for p, n in result.items()}, len(words), 'words')
 if to_check:

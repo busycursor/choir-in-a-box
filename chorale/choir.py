@@ -1,7 +1,6 @@
 """Who sings which part (choirs/<name>.json: part -> voice names) and how
 fast (tempos.json: chorale id -> bpm, for chorales whose data has none)."""
 import json
-from pathlib import Path
 
 from chorale import voices
 
@@ -22,7 +21,8 @@ def tempo(id: str, cli_bpm: float | None, data_bpm: float | None = None) -> floa
     return table.get(id) or data_bpm or DEFAULT_BPM
 
 
-def cast(choir: dict[str, list[voices.Voice]], parts: dict, sitting_out: list[str] | None = None) -> dict[str, list[tuple[str, int]]]:
+def cast(choir: dict[str, list[voices.Voice]], parts: dict, sitting_out: list[str] | None = None,
+         ceiling: int = voices.CEILING) -> dict[str, list[tuple[str, int]]]:
     """part -> [(prompt dir, octave shift)] for every part the score has. In a
     section, a singer the line doesn't fit sits this one out (named in
     sitting_out), and so does one who could only sing it an octave off, unless
@@ -36,7 +36,7 @@ def cast(choir: dict[str, list[voices.Voice]], parts: dict, sitting_out: list[st
         singers, errors = [], []
         for v in choir[part]:
             try:
-                singers.append((v.dir, voices.check_range(v, midis)))
+                singers.append((v.dir, voices.check_range(v, midis, ceiling)))
             except voices.RangeError as e:
                 errors.append(str(e))
                 if sitting_out is not None: sitting_out.append(f'{part}: {e}')

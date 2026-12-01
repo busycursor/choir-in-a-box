@@ -14,7 +14,7 @@ engine/instruments/<instrument>/map.json, what sampler.py plays from.
 
 Usage: python -m chorale.fetch_instruments   (files already there are skipped)
 """
-import http.client, json, re, sys, time, urllib.parse, urllib.request
+import http.client, json, re, time, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 

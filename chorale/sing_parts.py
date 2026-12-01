@@ -1,18 +1,18 @@
 """Sing parts (from score_parts.py) with SoulX-Singer, one voice prompt per
-part. English arrives as ARPAbet. German has no phonemes of its own in
-SoulX, so each syllable is spelled in English ARPAbet from espeak-ng's German
-IPA (stress kept): the closest sounds a careful English speaker would use. Each syllable is pinned to the
+part. English arrives as ARPAbet. Other languages have no phonemes of their own in
+SoulX, so each syllable is spelled in English ARPAbet from espeak-ng's
+IPA for its language (stress kept): the closest sounds a careful English speaker would use. Each syllable is pinned to the
 note it starts on, and each part is rendered as phrases split at its rests and
 breaths (score_parts.py's line ends; a word every 12s only if a line runs on
 that long), each placed at its exact time, so nothing drifts and SoulX never
 gets a long silence to fill.
 
 Usage (from the repo root):
-  engine/soulx/.venv/bin/python chorale/sing_parts.py <parts.json> <out dir> Part=<prompt dir>[:shift] ... [--steps=64]
+  engine/soulx/.venv/bin/python chorale/sing_parts.py <parts.json> <out dir> Part=<prompt dir>[:shift] ... [--steps=128]
 A prompt dir holds prompt.wav + prompt.json (see prompt.py); shift moves that
 part's notes by semitones (0 = as written). Writes <out dir>/<part>.wav and,
 for several parts, <out dir>/mix.wav. --steps sets SoulX's refinement steps
-(its config says 32; 64 is cleaner and slower); --cfg how strongly it follows
+(midpoint steps, soulx_render.py; 128 unless given; fewer for a quick draft); --cfg how strongly it follows
 the prompt and the score (its config says 3; higher holds the voice and the
 notes closer, at the risk of a harsher sound). --ghost=0 and --cons-lead=0
 turn off the running start and the consonants-before-the-beat, to try a hard
@@ -27,17 +27,71 @@ import numpy as np, soundfile as sf
 
 ENGINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'engine', 'soulx')  # the SoulX checkout, venv and model
 
-# German IPA -> ARPAbet, longest match first; vowels take stress, set by ˈ/ˌ
+# IPA (espeak-ng's, any language) -> ARPAbet, longest match first; vowels take stress, set by ˈ/ˌ.
+# A sound English lacks takes the nearest English one; marks it doesn't know (length, nasal tilde) are skipped.
 VOWELS = [('aɪ', 'AY'), ('aʊ', 'AW'), ('ɔʏ', 'OY'), ('ɔø', 'OY'), ('ɔy', 'OY'),
           ('aː', 'AA'), ('a', 'AA'), ('ɛː', 'EH'), ('ɛ', 'EH'), ('eː', 'EY'), ('e', 'EY'),
           ('iː', 'IY'), ('i', 'IY'), ('ɪ', 'IH'), ('oː', 'OW'), ('o', 'OW'), ('ɔ', 'AO'),
           ('uː', 'UW'), ('u', 'UW'), ('ʊ', 'UH'), ('øː', 'EY'), ('ø', 'EY'), ('œ', 'EH'),
-          ('yː', 'IY'), ('y', 'IY'), ('ʏ', 'IH'), ('ə', 'AH'), ('ɐ', 'AH'), ('ɜ', 'AH')]
+          ('yː', 'IY'), ('y', 'IY'), ('ʏ', 'IH'), ('ə', 'AH'), ('ɐ', 'AH'), ('ɜ', 'AH'),
+          ('ɑ', 'AA'), ('ɒ', 'AA'), ('æ', 'AE'), ('ʌ', 'AH'), ('ɤ', 'AH'), ('ɘ', 'AH'), ('ɞ', 'AH'),
+          ('ɨ', 'IH'), ('ʉ', 'UW'), ('ɯ', 'UW'), ('ɵ', 'OW')]
 CONS = [('tʃ', 'CH'), ('dʒ', 'JH'), ('ts', 'T S'), ('pf', 'P F'), ('ç', 'SH'), ('x', 'HH'),
         ('ʁ', 'R'), ('ɾ', 'R'), ('r', 'R'), ('ʀ', 'R'), ('ŋ', 'NG'), ('ʃ', 'SH'), ('ʒ', 'ZH'),
         ('b', 'B'), ('d', 'D'), ('ɡ', 'G'), ('g', 'G'), ('p', 'P'), ('t', 'T'), ('k', 'K'),
         ('f', 'F'), ('v', 'V'), ('s', 'S'), ('z', 'Z'), ('h', 'HH'), ('j', 'Y'),
-        ('l', 'L'), ('m', 'M'), ('n', 'N'), ('ʔ', '')]
+        ('l', 'L'), ('m', 'M'), ('n', 'N'), ('w', 'W'), ('ʔ', ''),
+        ('dz', 'D Z'), ('ɕ', 'SH'), ('ʑ', 'ZH'), ('ʂ', 'SH'), ('ʐ', 'ZH'), ('θ', 'TH'), ('ð', 'DH'), ('β', 'V'),
+        ('ɣ', 'G'), ('χ', 'HH'), ('ħ', 'HH'), ('ɦ', 'HH'), ('ɲ', 'N Y'), ('ʎ', 'L Y'), ('ɫ', 'L'), ('ɭ', 'L'),
+        ('ɹ', 'R'), ('ɻ', 'R'), ('ʋ', 'V'), ('ɳ', 'N'), ('ɖ', 'D'), ('ʈ', 'T'), ('c', 'K'), ('ɟ', 'G'), ('q', 'K')]
+
+# Vowels English lacks, borrowed from SoulX's own Chinese syllables (written @token; soulx_render.py
+# reads them). Cantonese has German's ö (oe, eo) and ü (yu), Mandarin ü (yu, lü, nü); a syllable
+# whose initial is the consonant before the vowel, or whose ending the one after, takes those in too,
+# so "schön" is Cantonese seon. Their tone doesn't matter: the note sets the pitch. By ear, a
+# Cantonese ö beats any English stand-in (eh: "Shepfer"; er: "Sherpfer").
+BORROW_VOWELS = [('øː', 'oe'), ('ø', 'oe'), ('œ', 'oe'), ('yː', 'yu'), ('y', 'yu'), ('ʏ', 'yu')]
+NASALS = [('ɑ̃', 'zh_ang1'), ('ɔ̃', 'yue_ong3'), ('ɛ̃', 'zh_an1'), ('œ̃', 'zh_en1')]   # French: the nearest -ng/-n syllable
+INITIAL = {'S': 's', 'SH': 's', 'Z': 'z', 'ZH': 's', 'T': 't', 'D': 'd', 'K': 'k', 'G': 'g', 'L': 'l', 'N': 'n',
+           'HH': 'h', 'Y': 'j', 'CH': 'c', 'JH': 'z'}   # ARPAbet -> Cantonese (jyutping) initial
+BORROWED = {   # (vowel, ending) -> {initial: token}; ending '' is an open syllable
+    ('oe', 'N'): {'c': 'yue_ceon1', 'd': 'yue_deon1', 'j': 'yue_jeon6', 'l': 'yue_leon2', 's': 'yue_seon1', 't': 'yue_teon1', 'z': 'yue_zeon1'},
+    ('oe', 'T'): {'c': 'yue_ceot1', 'l': 'yue_leot2', 'n': 'yue_neot6', 's': 'yue_seot1'},
+    ('oe', 'K'): {'c': 'yue_coek3', 'd': 'yue_doek3', 'g': 'yue_goek3', 'j': 'yue_joek3', 'k': 'yue_koek3', 'l': 'yue_loek2', 's': 'yue_soek3', 'z': 'yue_zoek3'},
+    ('oe', 'NG'): {'c': 'yue_coeng1', 'g': 'yue_goeng1', 'h': 'yue_hoeng1', 'j': 'yue_joeng1', 'k': 'yue_koeng5', 'l': 'yue_loeng5', 'n': 'yue_noeng2', 's': 'yue_soeng1', 'z': 'yue_zoeng1'},
+    ('oe', ''): {'t': 'yue_toe3'},
+    ('yu', 'N'): {'c': 'yue_cyun1', 'd': 'yue_dyun1', 'g': 'yue_gyun1', 'h': 'yue_hyun1', 'j': 'yue_jyun1', 'k': 'yue_kyun4', 'l': 'yue_lyun2', 'n': 'yue_nyun5', 's': 'yue_syun1', 't': 'yue_tyun4', 'z': 'yue_zyun1'},
+    ('yu', 'T'): {'c': 'yue_cyut3', 'd': 'yue_dyut3', 'h': 'yue_hyut3', 'j': 'yue_jyut2', 'k': 'yue_kyut3', 'l': 'yue_lyut3', 's': 'yue_syut3', 't': 'yue_tyut3', 'z': 'yue_zyut3'},
+    ('yu', ''): {'c': 'yue_cyu3', 'j': 'yue_jyu1', 's': 'yue_syu1', 'z': 'yue_zyu1', 'l': 'zh_lu:3', 'n': 'zh_nu:3'},
+}
+BARE = {('oe', ''): 'yue_toe3', ('yu', ''): 'zh_yu1', ('yu', 'N'): 'zh_yun1'}   # with no matching initial
+
+def _cons_at(ipa: str, i: int) -> tuple[str | None, int]:
+    """The consonant (ARPAbet) starting at i, and its IPA length; None if there's none."""
+    for src, dst in CONS:
+        if dst and ipa.startswith(src, i):
+            return dst, len(src)
+    return None, 0
+
+def _vowel_at(ipa: str, i: int) -> bool:
+    return any(ipa.startswith(src, i) for src, _ in VOWELS + BORROW_VOWELS)
+
+def _borrow(kind: str, out: list, ipa: str, j: int) -> tuple[str, int]:
+    """The borrowed syllable for vowel kind, with the consonant before it (popped from out) and the
+    one after it (if it closes the syllable) taken in where a syllable has them; and how far to skip."""
+    j += ipa[j:j + 1] == 'ː'
+    coda, k = _cons_at(ipa, j)
+    closes = coda in ('N', 'T', 'K', 'NG') and not _vowel_at(ipa, j + k)
+    initial = INITIAL.get(out[-1]) if out and not out[-1][-1:].isdigit() else None
+    for ending in ((coda, '') if closes else ('',)):
+        token = BORROWED.get((kind, ending), {}).get(initial)
+        if token:
+            out.pop()
+            return '@' + token, j + (k if ending else 0)
+    token = BARE.get((kind, coda if closes else ''))
+    if token:
+        return '@' + token, j + (k if closes else 0)
+    return '@' + BARE[(kind, '')], j
 
 def arpabet(ipa: str) -> str:
     out, i, stress = [], 0, None
@@ -45,6 +99,12 @@ def arpabet(ipa: str) -> str:
         c = ipa[i]
         if c == 'ˈ': stress = '1'; i += 1; continue
         if c == 'ˌ': stress = '2'; i += 1; continue
+        nasal = next(((src, tok) for src, tok in NASALS if ipa.startswith(src, i)), None)
+        if nasal:
+            out.append('@' + nasal[1]); stress = None; i += len(nasal[0]); continue
+        borrow = next(((src, kind) for src, kind in BORROW_VOWELS if ipa.startswith(src, i)), None)
+        if borrow:
+            token, i = _borrow(borrow[1], out, ipa, i + len(borrow[0])); out.append(token); stress = None; continue
         for src, dst in VOWELS:
             if ipa.startswith(src, i):
                 out.append(dst + ('0' if dst == 'AH' else (stress or '0'))); stress = None; i += len(src); break
@@ -235,7 +295,7 @@ if __name__ == '__main__':
             else:
                 jobs.append({'prompt_wav': os.path.join(prompt, 'prompt.wav'), 'prompt_meta': os.path.join(prompt, 'prompt.json'),
                              'target_meta': t, 'out': os.path.join(out_dir, f'{name}-take.wav') if twice else out, 'name': name,
-                             'final': out, **({'n_steps': steps} if steps else {}), **({'cfg': cfg} if cfg else {}),
+                             'final': out, 'skill': skill, **({'n_steps': steps} if steps else {}), **({'cfg': cfg} if cfg else {}),
                              **({'section': part} if ',' in rest else {})})
             singers.append(out)
         outs.append((part, os.path.join(out_dir, f'{part.lower()}.wav'), singers))

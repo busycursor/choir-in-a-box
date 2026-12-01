@@ -1,0 +1,12 @@
+{
+ "name": "cn-tenor",
+ "lang": "es",
+ "low": 48,
+ "high": 69,
+ "median": 58,
+ "source": "Cantor\u00eda VBP tenor",
+ "dir": "engine/voices/cn-tenor",
+ "sex": "M",
+ "type": "tenor",
+ "reach": 2
+}

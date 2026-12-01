@@ -1,0 +1,12 @@
+{
+ "name": "cn-bass",
+ "lang": "es",
+ "low": 40,
+ "high": 62,
+ "median": 51,
+ "source": "Cantor\u00eda VBP bass",
+ "dir": "engine/voices/cn-bass",
+ "sex": "M",
+ "type": "bass",
+ "reach": 2
+}

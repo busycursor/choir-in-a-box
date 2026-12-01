@@ -1,0 +1,12 @@
+{
+ "name": "cn-soprano",
+ "lang": "es",
+ "low": 60,
+ "high": 81,
+ "median": 70,
+ "source": "Cantor\u00eda VBP soprano",
+ "dir": "engine/voices/cn-soprano",
+ "sex": "F",
+ "type": "soprano",
+ "reach": 2
+}
