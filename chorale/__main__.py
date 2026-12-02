@@ -16,6 +16,13 @@ Mixing: [--venue=small_church|church|large_church|larger_church] [--audience[=0.
 Accompaniment: [--accompaniment=organ|harpsichord|piano] [--accompaniment-style=written|continuo|doubling] [--organ-style=baroque|french_romantic]
         [--registration=continuo|continuo_bright|chorale|soft|plenum|reed]  (organ: one registration throughout,
         instead of changing by section)
+Strings: a score's string parts (violins, violas, cellos, double bass, by their names) are played as written by
+        string players (string_player.py) heard through guide strings (sampled); [--strings=N] players to a part
+        (1 with a quartet, 3 with a full choir); [--strings-skill=N] how well they play (default --skill, else 1.0:
+        lower drifts and miscounts rests, shifts late, plays out of tune and stays there, squeaks, scratches,
+        breaks, near 0 drops the bow), one part by its name: --strings-skill=0.9,Viola=0.2.
+        [--strings-renderer=guide|neural] heard through sampled strings (the default) or the trained string
+        renderer (string_net/: needs engine/strings, trained as in the README).
 Skill: [--choir-skill=1.0] [--accompaniment-skill=1.0] [--skill=N sets both]  (1 the default, 0.6 competent.
         The accompanist: higher ornaments more, lower makes mistakes, very low breaks down and finds its way back.
         The choir: lower goes pitchy, then wrong and hunted-for notes, mispronunciation and missed cues, then losing
@@ -52,6 +59,7 @@ def sing(ref: str, opt: dict, dry: bool, flags: frozenset = frozenset()) -> Path
     else:
         parts = pipeline.build_parts(score, out / 'parts.json', bpm=bpm, lang=opt.get('lang'), literal='literal' in flags, stop=opt.get('stop'),
                                      transpose=int(opt['transpose']) if 'transpose' in opt else None)
+    bpm = parts['bpm']   # what the parts were built at: --bpm, the table's, else the score's own tempo
     singers = choir.load_choir(opt.get('choir', 'full'))
     sitting_out = []
     cast = choir.cast(singers, parts['parts'], sitting_out, 128 if 'guide' in flags else voices.CEILING)   # the guide voice sings anything; SoulX not above the ceiling
@@ -75,7 +83,9 @@ def sing(ref: str, opt: dict, dry: bool, flags: frozenset = frozenset()) -> Path
     return finish(out, opt.get('venue', 'large_church' if opt.get('choir', 'full') != 'quartet' else 'church'),
                   live, opt.get('applause', 'applause'), line, int(opt.get('seed', 0)),
                   opt.get('accompaniment'), opt.get('accompaniment-style'), opt.get('registration'),
-                  float(opt.get('accompaniment-skill', opt.get('skill', 1.0))), opt.get('organ-style'))
+                  float(opt.get('accompaniment-skill', opt.get('skill', 1.0))), opt.get('organ-style'),
+                  int(opt.get('strings', 1 if opt.get('choir', 'full') == 'quartet' else 3)),
+                  opt.get('strings-skill', opt.get('skill', '1.0')), opt.get('strings-renderer', 'guide'))
 
 
 def sing_it(out, parts, cast, singers, sitting_out, id, score, bpm, opt, flags=frozenset()):

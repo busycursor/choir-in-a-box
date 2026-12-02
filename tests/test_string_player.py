@@ -1,0 +1,374 @@
+from chorale import string_player as sp
+
+
+def test_a_note_can_be_stopped_on_every_string_that_reaches_it():
+    assert sorted(sp.stops(69, 'violin')) == [(0, 14), (1, 7), (2, 0)]   # A4: G string high, D string, open A
+
+
+def test_a_note_below_the_lowest_string_is_played_an_octave_up():
+    assert sp.stops(52, 'violin') == sp.stops(64, 'violin')
+
+
+def test_a_semitone_is_shorter_higher_up_the_string():
+    assert sp.finger_mm('violin', 1) > sp.finger_mm('violin', 13) - sp.finger_mm('violin', 12)
+
+
+def test_a_slur_is_one_stroke_and_separate_notes_alternate():
+    s = sp.bow([0, 1, 2, 3], [1, 2, 3, 4], [0.6] * 4, [0, 0, None, None], 'violin', 1.0)
+    assert [x.notes for x in s] == [[0, 1], [2], [3]] and [x.down for x in s] == [True, False, True]
+
+
+def test_a_long_loud_slur_is_held_by_a_fine_player_and_split_by_a_weak_one():
+    fine = sp.bow([0, 8], [8, 16], [0.9, 0.9], [0, 0], 'violin', 1.0)
+    weak = sp.bow([0, 8], [8, 16], [0.9, 0.9], [0, 0], 'violin', 0.3)
+    assert len(fine) == 1 and fine[0].level == 0.9 and fine[0].inner >= 1   # bow changed inside it, unheard
+    assert len(weak) == 2
+
+
+def test_a_downbeat_after_a_rest_is_taken_down_bow():
+    s = sp.bow([0, 1, 2, 4], [1, 2, 3, 5], [0.6] * 4, [None] * 4, 'violin', 1.0, downbeats=[True, False, False, True])
+    assert [x.down for x in s] == [True, False, True, True]   # the bow retaken in the rest, not left to alternate (up)
+
+
+def test_a_grace_note_never_divides_by_zero():
+    assert sp.bow([0, 0], [0, 1], [0.6, 0.6], [None, None], 'violin', 1.0)
+
+
+def test_the_bow_needs_more_for_a_slur_slowed_by_a_rall():
+    plain = sp.bow([0, 1], [1, 2], [0.9, 0.9], [0, 0], 'violin', 1.0)[0].length_mm
+    slowed = sp.bow([0, 1.5], [1.5, 3.2], [0.9, 0.9], [0, 0], 'violin', 1.0)[0].length_mm
+    assert slowed > plain
+
+
+def test_a_scale_in_first_position_needs_no_shift():
+    f = sp.finger([67, 69, 71, 72, 74], [None] * 5, 'violin')
+    assert max(p for s, p in f) <= 5
+
+
+def test_a_slur_stays_on_one_string_where_it_can():
+    f = sp.finger([76, 77, 79, 81], [0, 0, 0, 0], 'violin')
+    assert len({s for s, p in f}) == 1
+
+
+def line(tmp_path, notes, bpm=60, name='Violino I'):
+    """A sung line over one string part: notes [(midi or [midis], quarters)]."""
+    from music21 import stream, note, chord, meter, tempo
+    from chorale import pipeline
+    s = stream.Score()
+    sop = stream.Part(); sop.partName = 'Soprano'; sop.append(meter.TimeSignature('4/4'))
+    n = note.Note(72, quarterLength=sum(q for _, q in notes)); n.lyric = 'A'; sop.append(n)
+    p = stream.Part(); p.partName = name; p.append(meter.TimeSignature('4/4'))
+    for m, q in notes:
+        p.append(note.Rest(quarterLength=q) if m is None else chord.Chord(m, quarterLength=q) if isinstance(m, list)
+                 else note.Note(m, quarterLength=q))
+    sop.insert(0, tempo.MetronomeMark(number=bpm))
+    s.insert(0, sop); s.insert(0, p)
+    path = tmp_path / 's.musicxml'; s.write('musicxml', fp=str(path))
+    return pipeline.build_parts(path, tmp_path / 'parts.json', literal=True)
+
+
+def test_a_fine_player_is_in_tune_on_an_easy_line(tmp_path):
+    p = sp.perform(line(tmp_path, [(76, 2), (74, 2), (72, 4)]), 'Violino I', 0, 1, 1.0, 0)
+    assert all(abs(float(x.cents[len(x.cents) // 2])) < 40 for x in p)
+
+
+def test_a_weaker_player_is_later_and_less_in_tune_in_the_same_place(tmp_path):
+    parts = line(tmp_path, [(69, 1), (93, 1)] * 6, bpm=120)   # A4 to A6 and back: a long shift every note
+    fine, weak = (sp.perform(parts, 'Violino I', 0, 1, s, 0) for s in (1.0, 0.3))
+    assert sum(abs(float(x.cents[3])) for x in weak) > sum(abs(float(x.cents[3])) for x in fine)
+    late = lambda ps: sum(x.start for x in ps)
+    assert late(weak) > late(fine)
+
+
+def test_vibrato_on_a_long_note_and_none_on_a_short_one(tmp_path):
+    p = sp.perform(line(tmp_path, [(76, 0.25), (74, 0.25), (72, 4)]), 'Violino I', 0, 1, 1.0, 0)
+    import numpy as np
+    long = p[-1].cents[30:] - p[-1].cents[30:].mean()
+    spec = np.abs(np.fft.rfft(long)); hz = np.fft.rfftfreq(len(long), 1 / sp.CURVE_HZ)
+    assert 4.5 <= hz[spec.argmax()] <= 7.5
+    assert np.ptp(p[0].cents) < 10
+
+
+def test_players_of_a_section_differ_a_little_and_the_same_seed_repeats(tmp_path):
+    parts = line(tmp_path, [(76, 1), (74, 1), (72, 1), (71, 1)])
+    a, b = (sp.perform(parts, 'Violino I', d, 3, 1.0, 0) for d in (0, 1))
+    assert any(abs(x.start - y.start) > 1e-4 for x, y in zip(a, b))
+    assert all(abs(x.start - y.start) < 0.03 for x, y in zip(a, b))
+    again = sp.perform(parts, 'Violino I', 0, 3, 1.0, 0)
+    assert [x.start for x in again] == [x.start for x in a] and all((x.cents == y.cents).all() for x, y in zip(again, a))
+
+
+def test_a_chord_is_divided_across_the_section_and_a_lone_player_takes_the_top(tmp_path):
+    parts = line(tmp_path, [([64, 72], 4)])
+    assert {sp.perform(parts, 'Violino I', d, 2, 1.0, 0)[0].midi for d in (0, 1)} == {64, 72}
+    assert sp.perform(parts, 'Violino I', 0, 1, 1.0, 0)[0].midi == 72
+
+
+def test_a_very_weak_player_drops_the_bow_and_comes_back(tmp_path):
+    parts = line(tmp_path, [(76, 1), (74, 1), (72, 1), (71, 1)] * 8)
+    p = sp.perform(parts, 'Violino I', 0, 1, 0.05, 3)
+    kinds = [k for x in p for k, _ in x.events]
+    assert 'drop' in kinds
+    assert p[-1].end > max(x.end for x in p if any(k == 'drop' for k, _ in x.events))   # back in after it
+
+
+def test_a_weak_player_scratches_and_squeaks_where_a_fine_one_does_not(tmp_path):
+    parts = line(tmp_path, [(62, 0.5), (79, 0.5)] * 16, bpm=132)   # fast crossings over a string, no shifts
+    count = lambda s: sum(len(x.events) for x in sp.perform(parts, 'Violino I', 0, 1, s, 1))
+    assert count(1.0) == 0 and count(0.2) > 0
+
+
+def written_at(parts, key='Violino I'):
+    """Each note's written time, by where it's written (a player may leave notes out)."""
+    from chorale.accompany import clock
+    at = clock(parts)
+    return {round(o, 4): at(o, o)[0] for o, *_ in parts['strings'][key]['notes']}
+
+
+def off_by(played, written):
+    return [x.start - written[round(x.at_q, 4)] for x in played]
+
+
+def test_a_fine_player_keeps_time_and_a_weak_one_wanders(tmp_path):
+    parts = line(tmp_path, [(76, 1), (74, 1), (72, 1), (74, 1)] * 16, bpm=80)
+    written = written_at(parts)
+    off = lambda s: max(abs(d) for d in off_by(sp.perform(parts, 'Violino I', 0, 1, s, 2), written))
+    assert off(1.0) < 0.03
+    assert off(0.3) > 2 * off(1.0)
+
+
+def test_a_section_follows_its_first_player_more_than_the_beat(tmp_path):
+    parts = line(tmp_path, [(76, 1), (74, 1), (72, 1), (74, 1)] * 16, bpm=80)
+    written = written_at(parts)
+    lead, follow = (sp.perform(parts, 'Violino I', n, 3, 0.3, 2) for n in (0, 1))
+    led = {round(x.at_q, 4): x.start for x in lead}
+    to_lead = sum(abs(f.start - led[round(f.at_q, 4)]) for f in follow if round(f.at_q, 4) in led)
+    to_beat = sum(abs(d) for f, d in zip(follow, off_by(follow, written)) if round(f.at_q, 4) in led)
+    assert to_lead < to_beat
+
+
+def test_a_weak_player_can_miscount_a_long_rest_and_find_the_place_again(tmp_path):
+    notes = ([(76, 1)] * 4 + [(None, 8)]) * 6 + [(76, 1)] * 8
+    parts = line(tmp_path, notes, bpm=80)
+    written = written_at(parts)
+    beat = 60 / 80
+    worst = max(max(abs(d) for d in off_by(sp.perform(parts, 'Violino I', 0, 1, 0.15, s), written)) for s in range(6))
+    assert worst > 0.5 * beat                       # somebody came in well off after a rest
+    p = sp.perform(parts, 'Violino I', 0, 1, 0.15, 0)
+    off = [abs(d) for d in off_by(p, written)]
+    assert off[-1] < 0.5 * beat and off[-1] < 0.3 * max(off)   # and is finding the place again by the end
+
+
+# Fixes from the whole-change review: each reproduces a finding.
+
+def test_a_note_above_the_top_position_is_taken_an_octave_down_not_a_crash(tmp_path):
+    assert sp.finger([64], [None], 'bass')
+    assert sp.perform(line(tmp_path, [(84, 2)], name='Violoncello'), 'Violoncello', 0, 1, 1.0, 0)[0].midi == 72
+
+
+def test_a_note_below_the_lowest_string_sounds_an_octave_up(tmp_path):
+    assert [x.midi for x in sp.perform(line(tmp_path, [(52, 2), (64, 2)]), 'Violino I', 0, 1, 1.0, 0)] == [64, 64]
+
+
+def test_a_fine_player_with_time_to_shift_doesnt_slide(tmp_path):
+    p = sp.perform(line(tmp_path, [(57, 4), (83, 4)]), 'Violino I', 0, 1, 1.0, 0)
+    assert abs(float(p[1].cents[0])) < 50
+
+
+def test_a_grace_note_is_played_before_its_note_not_instead_of_it(tmp_path):
+    from music21 import stream, note, meter, tempo
+    from chorale import pipeline
+    s = stream.Score()
+    sop = stream.Part(); sop.partName = 'Soprano'; sop.append(meter.TimeSignature('4/4'))
+    n = note.Note(72, quarterLength=4); n.lyric = 'A'; sop.append(n); sop.insert(0, tempo.MetronomeMark(number=60))
+    p = stream.Part(); p.partName = 'Violino I'; p.append(meter.TimeSignature('4/4'))
+    p.append(note.Note(72, quarterLength=2)); p.append(note.Note(76).getGrace()); p.append(note.Note(74, quarterLength=2))
+    s.insert(0, sop); s.insert(0, p); s.write('musicxml', fp=str(tmp_path / 's.musicxml'))
+    parts = pipeline.build_parts(tmp_path / 's.musicxml', tmp_path / 'parts.json', literal=True)
+    played = sp.perform(parts, 'Violino I', 0, 1, 1.0, 0)
+    assert [x.midi for x in played] == [72, 76, 74]
+    assert played[1].start < played[2].start
+
+
+def slurred(tmp_path, notes, group, bpm):
+    """A violin line of (midi, quarters), slurred in groups of `group` notes (0: separate)."""
+    from music21 import stream, note, meter, tempo, spanner
+    from chorale import pipeline
+    s = stream.Score()
+    sop = stream.Part(); sop.partName = 'Soprano'; sop.append(meter.TimeSignature('4/4'))
+    n = note.Note(72, quarterLength=sum(q for _, q in notes)); n.lyric = 'A'; sop.append(n)
+    sop.insert(0, tempo.MetronomeMark(number=bpm))
+    p = stream.Part(); p.partName = 'Violino I'; p.append(meter.TimeSignature('4/4'))
+    xs = [note.Note(m, quarterLength=q) for m, q in notes]
+    for x in xs:
+        p.append(x)
+    if group:
+        for k in range(0, len(xs), group):
+            p.insert(0, spanner.Slur(xs[k:k + group]))
+    s.insert(0, sop); s.insert(0, p); s.write('musicxml', fp=str(tmp_path / 's.musicxml'))
+    return pipeline.build_parts(tmp_path / 's.musicxml', tmp_path / 'parts.json', literal=True)
+
+
+SCALE = [55, 57, 59, 60, 62, 64, 66, 67, 69, 71, 72, 74, 76, 78, 79, 81, 83, 84, 86, 88, 90, 91]
+
+
+# 1.0 plays anything humanly possible: passagework professionals play cleanly gets no faults, no slides.
+def clean(played):
+    return not any(x.events for x in played) and all(abs(float(x.cents[0])) < 30 for x in played)
+
+
+def test_a_fine_player_plays_a_three_octave_scale_in_sixteenths_cleanly(tmp_path):
+    run = SCALE + SCALE[-2:0:-1]
+    parts = slurred(tmp_path, [(m, 0.25) for m in run] + [(55, 1)], 4, 144)
+    assert clean(sp.perform(parts, 'Violino I', 0, 1, 1.0, 0))
+
+
+def test_a_fine_player_plays_arpeggios_across_the_strings_cleanly(tmp_path):
+    arps = [55, 62, 71, 79, 57, 64, 72, 81, 59, 66, 74, 83, 60, 67, 76, 84] * 2
+    parts = slurred(tmp_path, [(m, 0.25) for m in arps], 0, 104)
+    assert clean(sp.perform(parts, 'Violino I', 0, 1, 1.0, 0))
+
+
+def test_a_fine_player_plays_leaps_and_a_high_chromatic_run_cleanly(tmp_path):
+    leaps = [69, 93, 71, 91, 72, 88, 74, 86, 76, 96, 67, 91, 64, 88, 62, 86]
+    chrom = list(range(81, 97)) + list(range(96, 80, -1))
+    parts = slurred(tmp_path, [(m, 0.5) for m in leaps] + [(m, 0.25) for m in chrom], 0, 104)
+    assert clean(sp.perform(parts, 'Violino I', 0, 1, 1.0, 0))
+
+
+def test_a_passage_no_human_could_play_still_fails_at_skill_1(tmp_path):
+    # F#5 to D7 and back at 16 notes a second: a shift of most of the E string on every note, no open string to help
+    parts = slurred(tmp_path, [(m, 0.125) for m in [78, 98] * 16], 8, 120)
+    assert not clean(sp.perform(parts, 'Violino I', 0, 1, 1.0, 0))
+
+
+def test_a_fine_player_holds_a_long_note_steady_changing_bow_unheard(tmp_path):
+    p = sp.perform(line(tmp_path, [(72, 8)]), 'Violino I', 0, 1, 1.0, 0)[0]
+    assert not p.events
+    assert float(p.level[50:].max() - p.level[50:].min()) < 0.03
+
+
+# The body as a floor: invariants of the output, whatever the skill.
+ARPS = [55, 62, 71, 79, 57, 64, 72, 81, 59, 66, 74, 83, 60, 67, 76, 84] * 2
+
+
+def test_no_bow_changes_faster_than_the_players_arm(tmp_path):
+    parts = slurred(tmp_path, [(m, 0.25) for m in ARPS], 0, 104)
+    for skill in (1.0, 0.3, 0.1):
+        lim = sp.Limits(skill)
+        starts = [x.start for x in sp.perform(parts, 'Violino I', 0, 1, skill, 0) if not x.legato]
+        jitter = 4 * lim.jitter * (1 + sp.LOAD_NOISE * 4)
+        assert min(b - a for a, b in zip(starts, starts[1:])) > lim.bow_s - jitter
+
+
+def test_a_weak_player_cant_keep_up_with_a_passage_too_fast_for_them(tmp_path):
+    parts = slurred(tmp_path, [(m, 0.25) for m in ARPS] + [(55, 4)], 0, 104)
+    fine, weak = (sp.perform(parts, 'Violino I', 0, 1, s, 0) for s in (1.0, 0.3))
+    assert weak[-1].start - fine[-1].start > 0.5 or len(weak) < len(fine) - 4
+
+
+def test_lateness_carries_into_the_next_bar(tmp_path):
+    # a bar the weak player can't play in time, then a bar that's easy: they start the easy bar late
+    parts = slurred(tmp_path, [(m, 0.25) for m in ARPS[:16]] + [(76, 1)] * 4, 0, 104)
+    written = written_at(parts)
+    p = sp.perform(parts, 'Violino I', 0, 1, 0.3, 0)
+    easy = [d for x, d in zip(p, off_by(p, written)) if x.at_q >= 4]
+    assert easy[0] > 0.1
+
+
+def test_a_late_finger_on_a_new_bow_sounds_the_wrong_pitch_first(tmp_path):
+    parts = slurred(tmp_path, [(m, 0.25) for m in ARPS], 0, 104)
+    weak = sp.perform(parts, 'Violino I', 0, 1, 0.2, 0)
+    assert any(abs(float(x.cents[0])) > 90 for x in weak)
+
+
+def test_a_weak_hands_tuning_holds_across_a_position(tmp_path):
+    # a scale in one position, played over and over: the hand's tuning is off the same way the whole time, so a
+    # run's average error is far bigger than independent note-by-note errors would leave
+    import numpy as np
+    parts = slurred(tmp_path, [(m, 0.5) for m in [64, 66, 67, 69] * 8], 0, 200)
+    leans, spreads = [], []
+    for seed in range(6):
+        p = sp.perform(parts, 'Violino I', 0, 1, 0.2, seed)
+        errs = np.array([float(np.median(x.cents)) for x in p if x.string == 1])
+        errs = errs[np.abs(errs) < 100]   # the tuning, not a finger down early (a smear)
+        leans.append(abs(errs.mean())); spreads.append(errs.std() / np.sqrt(len(errs)))
+    assert np.mean(leans) > 2 * np.mean(spreads)
+
+
+def test_a_beginner_doesnt_vibrate(tmp_path):
+    import numpy as np
+    x = sp.perform(line(tmp_path, [(74, 4)]), 'Violino I', 0, 1, 0.2, 0)[0]
+    settled = x.cents[int(0.6 * sp.CURVE_HZ):]
+    assert np.ptp(settled) < 5
+
+
+def test_a_weak_bow_doesnt_sweep_its_level(tmp_path):
+    import numpy as np
+    x = sp.perform(line(tmp_path, [(74, 4)]), 'Violino I', 0, 1, 0.3, 0)[0]
+    body = x.level[int(0.1 * sp.CURVE_HZ):-int(0.1 * sp.CURVE_HZ)]
+    assert np.ptp(body) < 0.15   # a swell along the stroke, not a dial turned up and down
+
+
+def test_the_bigger_the_leap_the_further_a_weak_player_lands_off(tmp_path):
+    import numpy as np
+    # an octave and a half up the E string and back, against a step up it, same speed, many times
+    (tmp_path / 'b').mkdir(); (tmp_path / 's').mkdir()
+    big = slurred(tmp_path / 'b', [(m, 0.5) for m in [78, 96] * 12], 0, 100)
+    small = slurred(tmp_path / 's', [(m, 0.5) for m in [78, 81] * 12], 0, 100)
+    def off(parts, skill=0.1):
+        return np.array([abs(float(np.median(x.cents))) for seed in range(4)
+                         for x in sp.perform(parts, 'Violino I', 0, 1, skill, seed) if x.midi in (96, 81)])
+    assert off(big).mean() > 2.5 * off(small).mean()
+    assert (off(big) > 50).mean() > 0.4        # audibly off as often as not
+    assert (off(big, 1.0) < 10).all()          # and a fine player lands it
+
+
+def test_a_weak_player_slows_to_what_their_hands_can_do_not_further(tmp_path):
+    # a long fast passage too hard for them, then a held note: they settle at the tempo their hands manage
+    parts = slurred(tmp_path, [(m, 0.25) for m in ARPS * 3] + [(76, 4)], 0, 104)
+    p = sp.perform(parts, 'Violino I', 0, 1, 0.1, 0)
+    gaps = [b.start - a.start for a, b in zip(p, p[1:-1])]
+    import numpy as np
+    floor = sp.Limits(0.1).bow_s + sp.Limits(0.1).cross_s * 3   # the slowest a bow change and a wide crossing take
+    assert np.median(gaps) < 2.5 * floor
+    held = p[-1]
+    assert held.end - held.start < 4 * (60 / 104) * 3   # the held note is held, not stretched without end
+
+
+def test_a_fine_players_pitch_never_jumps_inside_a_note(tmp_path):
+    # the study's hardest bars: every pitch change is a note change, none is heard inside a note
+    import numpy as np
+    leaps = [69, 93, 71, 91, 72, 88, 74, 86, 76, 96, 67, 91, 64, 88, 62, 86]
+    parts = slurred(tmp_path, [(m, 0.25) for m in ARPS] + [(m, 0.5) for m in leaps], 0, 104)
+    for x in sp.perform(parts, 'Violino I', 0, 1, 1.0, 0):
+        assert np.abs(np.diff(x.cents)).max() < 15
+
+
+def test_the_pace_settles_at_what_the_hands_manage(tmp_path):
+    # a long chromatic run high up, too hard for a 0.1 player, then a held note
+    chrom = list(range(81, 97)) + list(range(96, 80, -1))
+    parts = slurred(tmp_path, [(m, 0.25) for m in chrom * 2] + [(88, 4)], 8, 104)
+    p = sp.perform(parts, 'Violino I', 0, 1, 0.1, 0)
+    gaps = sorted(b.start - a.start for a, b in zip(p, p[1:]))
+    assert gaps[-1] < 4 * gaps[len(gaps) // 2]           # no stall far beyond the player's usual note
+    assert p[-1].end - p[-1].start < 3 * 4 * 60 / 104     # the held note held at their pace, not without end
+
+
+def test_a_lone_player_stops_a_double_stop_and_rolls_a_four_note_chord(tmp_path):
+    parts = line(tmp_path, [([62, 69], 2), ([55, 62, 71, 79], 2)], bpm=60)   # D4+A4; G3 D4 B4 G5
+    p = sp.perform(parts, 'Violino I', 0, 1, 1.0, 0)
+    two = [x for x in p if abs(x.at_q - 0) < 1e-6]
+    assert sorted(x.midi for x in two) == [62, 69] and len({round(x.start, 3) for x in two}) == 1   # together
+    four = sorted([x for x in p if abs(x.at_q - 2) < 1e-6], key=lambda x: x.start)
+    assert sorted(x.midi for x in four) == [55, 62, 71, 79]
+    assert four[0].midi == 55 and four[0].end - four[0].start < 0.2                                  # rolled in
+    top, held = (x for x in four if x.midi in (79, 71))
+    assert abs(top.start - held.start) < 1e-6 and len({x.string for x in four}) == 4                 # four strings
+
+
+def test_a_section_still_shares_a_chord_out_and_an_unreachable_stop_is_left_out(tmp_path):
+    parts = line(tmp_path, [([64, 72], 4)])
+    assert {x.midi for d in (0, 1) for x in sp.perform(parts, 'Violino I', d, 2, 1.0, 0)} == {64, 72}
+    wide = line(tmp_path / 'w' if (tmp_path / 'w').mkdir() is None else tmp_path, [([57, 96], 2)])   # A3 under C7
+    assert [x.midi for x in sp.perform(wide, 'Violino I', 0, 1, 1.0, 0)] == [96]

@@ -175,3 +175,37 @@ def test_a_cluster_opens_the_syllable_it_leads_into():
     assert [sing_parts.syllable_phonemes('lublˈi', k, 2)[3:] for k in range(2)] == ['L-UW1', 'B-L-IY1']
     assert [sing_parts.syllable_phonemes('kɔ̃dyˈi', k, 2)[3:] for k in range(2)] == ['K-@yue_ong3', 'D-W-IY1']
     assert [sing_parts.syllable_phonemes('ynˈik', k, 2)[3:] for k in range(2)] == ['@zh_yu1', 'N-IY1-K']   # u-nique
+
+
+def latin(tmp_path, syllables):
+    """A one-part song in Latin, a note per syllable: (text, syllabic)."""
+    from music21 import stream, note
+    s = stream.Score(); p = stream.Part(); p.partName = 'Soprano'
+    for text, syllabic in syllables:
+        n = note.Note('E4', quarterLength=1); n.lyric = text; n.lyrics[0].syllabic = syllabic; p.append(n)
+    s.append(p); s.write('musicxml', fp=str(tmp_path / 's.musicxml'))
+    return pipeline.build_parts(tmp_path / 's.musicxml', tmp_path / 'parts.json', bpm=72)
+
+
+def test_latin_split_into_syllables_is_still_told_as_latin(tmp_path):
+    # its syllables alone (vir, gi, ne, per, mi) look like Italian words; joined, the words are Latin
+    parts = latin(tmp_path, [('A', 'begin'), ('ve', 'end'), ('ve', 'begin'), ('rum', 'end'), ('cor', 'begin'), ('pus', 'end'),
+                             ('na', 'begin'), ('tum', 'end'), ('de', 'single'), ('Ma', 'begin'), ('ri', 'middle'), ('a', 'end'),
+                             ('vir', 'begin'), ('gi', 'middle'), ('ne', 'end'), ('per', 'begin'), ('fo', 'middle'), ('ra', 'middle'),
+                             ('tum', 'end'), ('et', 'single'), ('mi', 'begin'), ('se', 'middle'), ('re', 'end'), ('no', 'begin'), ('bis', 'end')])
+    assert parts['lang'] == 'la'
+
+
+def test_church_latin_is_sung_as_the_church_sings_it(tmp_path):
+    parts = latin(tmp_path, [('A', 'begin'), ('gnus', 'end'), ('De', 'begin'), ('i', 'end'), ('do', 'begin'), ('na', 'end'),
+                             ('e', 'begin'), ('is', 'end'), ('re', 'begin'), ('qui', 'middle'), ('em', 'end'), ('cae', 'begin'),
+                             ('li', 'end'), ('gra', 'begin'), ('ti', 'middle'), ('a', 'end'), ('mun', 'begin'), ('di', 'end'),
+                             ('ve', 'begin'), ('rum', 'end'), ('et', 'single'), ('pec', 'begin'), ('ca', 'middle'), ('ta', 'end')])
+    assert parts['lang'] == 'la'
+    word = {n[2]: n[3] for n in parts['parts']['Soprano'] if n[2]}
+    vowels = lambda w: sum(p[-1:].isdigit() for p in sing_parts.arpabet(word[w])[3:].split('-'))
+    assert vowels('Dei') == 2 and vowels('eis') == 2      # de-i, e-is: two syllables, not Italian's glide
+    assert vowels('requiem') == 3                          # re-qui-em
+    assert 'tʃ' in word['caeli']                           # che-li: ae is e
+    assert 'ts' in word['gratia']                          # grat-si-a
+    assert word['mundi'].endswith('i') and 'u' in word['verum'] and 'ʊ' not in word['verum']   # pure vowels

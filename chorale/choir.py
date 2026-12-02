@@ -6,7 +6,6 @@ from chorale import voices
 
 CHOIRS = voices.ROOT / 'choirs'
 TEMPOS = voices.ROOT / 'tempos.json'
-DEFAULT_BPM = 72  # score_parts.py's default
 
 
 def load_choir(name: str) -> dict[str, list[voices.Voice]]:
@@ -14,11 +13,13 @@ def load_choir(name: str) -> dict[str, list[voices.Voice]]:
     return {part: [voices.load(n) for n in names] for part, names in cast.items()}
 
 
-def tempo(id: str, cli_bpm: float | None, data_bpm: float | None = None) -> float:
+def tempo(id: str, cli_bpm: float | None, data_bpm: float | None = None) -> float | None:
+    """--bpm, else the tempo table's, else the page's; None leaves it to the score (score_parts.py: its own
+    tempo, else 72)."""
     if cli_bpm:
         return cli_bpm
     table = json.loads(TEMPOS.read_text()) if TEMPOS.exists() else {}
-    return table.get(id) or data_bpm or DEFAULT_BPM
+    return table.get(id) or data_bpm or None
 
 
 def cast(choir: dict[str, list[voices.Voice]], parts: dict, sitting_out: list[str] | None = None,

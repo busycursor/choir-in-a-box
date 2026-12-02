@@ -1,0 +1,229 @@
+"""Training the string renderer on the built data (build.py): windows of a few seconds, rectified flow (noise at t=1,
+the spectrogram at t=0, the model learning the straight path's velocity), each label now and then dropped to unknown.
+Checkpoints and a log go to engine/strings/runs/<name>/; a run picks up from its last checkpoint.
+
+    engine/strings/.venv/bin/python -m chorale.string_net.train <name> <steps> [instrument,...]
+
+The mix is chosen, not left to the hours each corpus happens to have: connected playing (URMP's phrases, how notes
+join, what a piece needs) is a small share of the hours, the bow's faults a smaller one. Each instrument gets an
+equal share of windows, and within it each kind of material its own (MIX). Single notes are also joined into a
+window, several to it with their own labels, so a label changing from one note to the next is something the model
+has seen (string and fault do, in a performance).
+"""
+import json
+import math
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from chorale.string_net import features as F
+from chorale.string_net.model import StringNet, frame_guide
+
+PROJECT = Path(__file__).resolve().parents[2]
+DATA = PROJECT / 'engine/strings/data'
+RUNS = PROJECT / 'engine/strings/runs'
+FRAMES = 512          # a training window, about 6 s
+BATCH = 8
+LR, WARMUP, FLOOR = 2e-4, 1000, 0.1   # peak rate, its warm-up in steps, and where the cosine decay ends (of the peak)
+EMA = 0.9995          # the averaged weights kept beside the trained ones (VIOLET renders from such a copy)
+DROP = 0.15           # each label's chance of being dropped to unknown in a window (VIOLET drops each condition)
+DROP_SOURCE = 0.5     # the source more often: it's tangled with what the other labels say (faults only in one room,
+                      # strings only in the single-note sets, connected playing only in URMP)
+JOIN = 0.5            # of single-note windows, the share made of several notes joined
+GAP_S = (0.0, 0.4)    # silence between joined notes
+NOTE_S = (0.25, 2.0)  # a joined note's length: a recording's long note cut to a performance's (6 s fills a window)
+CUT_S, CUT_DB = 0.05, 40.0   # a cut note fades this long, by this much, like a bow lifting
+QUIET_DB = 40.0       # a single note's pitch track ends where it has died this far under its loudest
+MIX = {'connected': 0.35, 'ordinary': 0.30, 'technique': 0.20, 'fault': 0.15}
+HELD_OUT = ('01_Jupiter',)   # never trained on: the phrase the model is judged by (scripts/strings/evaluate.py)
+SAVE_EVERY, SNAPSHOT_EVERY = 1000, 10000
+LOW_BANDS, LOW_WEIGHT = 11, 4.0   # the lowest mel bands (under 350 Hz, 31 Hz apart) count this much more in the loss:
+                                  # a cello's or bass's pitch is in how its energy splits between them, a tiny part of
+                                  # an even loss over 128 bands (the model put low notes at a band's centre)
+REWARM = 500          # steps to ease back in after resuming with new parts (fresh optimizer state)
+
+
+def kind_of(labels) -> str:
+    if F.SOURCES[labels[5]] == 'urmp':
+        return 'connected'
+    if F.FAULTS[labels[3]] != 'none':
+        return 'fault'
+    return 'ordinary' if F.TECHNIQUES[labels[1]] in ('ordinario', 'sforzato') else 'technique'
+
+
+def load_all(instruments):
+    items = []
+    for f in sorted(DATA.glob('*/*.npz')):
+        if any(h in f.stem for h in HELD_OUT):
+            continue
+        d = np.load(f)
+        if F.INSTRUMENTS[int(d['labels'][0])] not in instruments:
+            continue
+        x = {k: d[k] for k in ('mel', 'f0', 'loud', 'onset', 'labels')}
+        if kind_of(x['labels']) != 'connected':   # a plucked or dying note: no pitch once it has faded
+            x['f0'] = np.where(x['loud'] < x['loud'].max() - QUIET_DB, 0.0, x['f0']).astype(np.float32)
+        x['kind'] = kind_of(x['labels'])
+        items.append(x)
+    return items
+
+
+def weights_of(items, instruments):
+    """Each recording's chance of starting a window: instruments equal, kinds by MIX within each, frames equal
+    within a kind (a kind an instrument lacks gives its share to the others)."""
+    w = np.zeros(len(items))
+    for inst in instruments:
+        mine = [k for k, x in enumerate(items) if F.INSTRUMENTS[int(x['labels'][0])] == inst]
+        kinds = {x: [k for k in mine if items[k]['kind'] == x] for x in MIX}
+        total = sum(MIX[x] for x in MIX if kinds[x])
+        for x, ks in kinds.items():
+            if not ks:
+                continue
+            frames = np.array([items[k]['mel'].shape[1] for k in ks], dtype=float)
+            w[ks] = MIX[x] / total * frames / frames.sum() / len(instruments)
+    return w / w.sum()
+
+
+def stats(items):
+    """Each mel band's mean and spread over the data, to train on normalised frames."""
+    m = np.concatenate([x['mel'].astype(np.float32) for x in items], axis=1)
+    return m.mean(axis=1), m.std(axis=1) + 1e-3
+
+
+def piece(x, a, n):
+    """n frames of a recording from frame a, padded with its own silence past its end."""
+    T = x['mel'].shape[1]
+    pad = max(0, a + n - T)
+    cut = lambda y, fill: np.pad(y[..., a:a + n], [(0, 0)] * (y.ndim - 1) + [(0, pad)], constant_values=fill)
+    return dict(mel=cut(x['mel'].astype(np.float32), float(x['mel'].min())), f0=cut(x['f0'], 0.0),
+                loud=cut(x['loud'], float(x['loud'].min())), onset=cut(x['onset'], 0.0),
+                labels=np.repeat(x['labels'][None], n, axis=0))
+
+
+def sounding(x):
+    """A single note's frames from its start to where it has died away."""
+    on = int(np.argmax(x['onset'])) if x['onset'].any() else 0
+    loud = x['loud']
+    end = len(loud) - int(np.argmax(loud[::-1] > loud.max() - QUIET_DB))
+    return max(0, on - 2), max(on + 8, end)
+
+
+def window(items, weights, rng):
+    x = items[rng.choice(len(items), p=weights)]
+    T = x['mel'].shape[1]
+    if x['kind'] == 'connected' or rng.random() > JOIN:
+        return piece(x, int(rng.integers(0, max(1, T - FRAMES))), FRAMES)
+    parts, n = [], 0   # several single notes joined, each with its own labels
+    while n < FRAMES:
+        a, b = sounding(x)
+        b = min(b, a + int(rng.uniform(*NOTE_S) * F.FRAME_HZ))
+        p = piece(x, a, b - a)
+        k = min(int(CUT_S * F.FRAME_HZ), b - a)
+        if k > 1:   # the cut fades (the mel is a log magnitude: a fade is a subtraction)
+            ramp = np.linspace(0, CUT_DB, k)
+            p['mel'][:, -k:] -= ramp * np.log(10) / 20
+            p['loud'][-k:] -= ramp
+        gap = int(rng.uniform(*GAP_S) * F.FRAME_HZ)
+        if gap:
+            g = piece(x, x['mel'].shape[1] - 1, gap)   # this note's own silence: its last, quietest frame
+            g['onset'][:] = 0.0; g['f0'][:] = 0.0
+            p = {k: np.concatenate([p[k], g[k]], axis=-1 if k != 'labels' else 0) for k in p}
+        parts.append(p)
+        n += p['f0'].shape[0]
+        x = items[rng.choice(len(items), p=weights)]
+        while x['kind'] == 'connected':
+            x = items[rng.choice(len(items), p=weights)]
+    out = {k: np.concatenate([p[k] for p in parts], axis=-1 if k != 'labels' else 0) for k in parts[0]}
+    return {k: (v[..., :FRAMES] if k != 'labels' else v[:FRAMES]) for k, v in out.items()}
+
+
+def batch(items, weights, mean, std, rng):
+    ws = [window(items, weights, rng) for _ in range(BATCH)]
+    mel = np.stack([((w['mel'] - mean[:, None]) / std[:, None]).T for w in ws])
+    labels = np.stack([w['labels'] for w in ws]).astype(np.int64)
+    for b in range(BATCH):   # dropped for the whole window, as the render may leave a label unsaid
+        for k in range(labels.shape[2]):
+            if rng.random() < (DROP_SOURCE if k == 5 else DROP):
+                labels[b, :, k] = -1
+    t = lambda key: torch.tensor(np.stack([w[key] for w in ws]), dtype=torch.float32)
+    return torch.tensor(mel, dtype=torch.float32), t('f0'), t('loud'), t('onset'), torch.tensor(labels)
+
+
+def rate(step, steps):
+    if step < WARMUP:
+        return LR * (step + 1) / WARMUP
+    p = min(1.0, (step - WARMUP) / max(1, steps - WARMUP))
+    return LR * (FLOOR + (1 - FLOOR) * 0.5 * (1 + math.cos(math.pi * p)))
+
+
+def train(name, steps, instruments):
+    dev = 'mps' if torch.backends.mps.is_available() else 'cpu'
+    out = RUNS / name
+    out.mkdir(parents=True, exist_ok=True)
+    items = load_all(instruments)
+    weights = weights_of(items, instruments)
+    mean, std = stats(items)
+    np.savez(out / 'norm.npz', mean=mean, std=std)
+    net = StringNet().to(dev)
+    ema = StringNet().to(dev)
+    ema.load_state_dict(net.state_dict())
+    for p in ema.parameters():
+        p.requires_grad_(False)
+    opt = torch.optim.AdamW(net.parameters(), lr=LR, weight_decay=0.01)
+    step, rewarm_from = 0, None
+    if (out / 'last.pt').exists():   # pick up where the run left off
+        ck = torch.load(out / 'last.pt', map_location=dev)
+        missing = net.load_state_dict(ck['net'], strict=False).missing_keys
+        ema.load_state_dict(ck['ema'], strict=False)
+        step = ck['step']
+        if missing:   # parts added since: they start at zero, the optimizer starts fresh, and the rate eases back in
+            rewarm_from = step
+        else:
+            opt.load_state_dict(ck['opt'])
+    band_weight = torch.ones(128, device=dev)
+    band_weight[:LOW_BANDS] = LOW_WEIGHT
+    band_weight = band_weight / band_weight.mean()
+    rng = np.random.default_rng(step)
+    log = open(out / 'log.txt', 'a')
+    kinds = {k: round(float(weights[[x['kind'] == k for x in items]].sum()), 3) for k in MIX}
+    print(json.dumps(dict(recordings=len(items), params=sum(p.numel() for p in net.parameters()), device=dev,
+                          instruments=instruments, steps=steps, resumed_at=step, mix=kinds)), file=log, flush=True)
+    t0, run, bad = time.time(), None, 0
+    while step < steps:
+        for g in opt.param_groups:
+            g['lr'] = rate(step, steps) * (min(1.0, (step - rewarm_from + 1) / REWARM) if rewarm_from is not None else 1.0)
+        mel, f0, loud, on, lab = (x.to(dev) for x in batch(items, weights, mean, std, rng))
+        noise = torch.randn_like(mel)
+        t = torch.rand(mel.shape[0], device=dev)
+        xt = (1 - t[:, None, None]) * mel + t[:, None, None] * noise
+        loss = (((net(xt, t, frame_guide(f0, loud, on), lab) - (noise - mel)) ** 2) * band_weight).mean()
+        if not torch.isfinite(loss):   # never let a broken step into the weights
+            bad += 1
+            opt.zero_grad()
+            if bad > 20:
+                print(f'step {step} stopping: {bad} non-finite losses in a row', file=log, flush=True)
+                sys.exit(2)
+            continue
+        bad = 0
+        opt.zero_grad(); loss.backward()
+        torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+        opt.step()
+        with torch.no_grad():
+            for pe, pn in zip(ema.parameters(), net.parameters()):
+                pe.mul_(EMA).add_(pn, alpha=1 - EMA)
+        step += 1
+        run = float(loss) if run is None else 0.98 * run + 0.02 * float(loss)
+        if step % 100 == 0:
+            print(f'step {step} loss {run:.4f} lr {rate(step, steps):.2e} {time.time() - t0:.0f}s', file=log, flush=True)
+        if step % SAVE_EVERY == 0 or step == steps:
+            torch.save(dict(net=net.state_dict(), ema=ema.state_dict(), opt=opt.state_dict(), step=step), out / 'tmp.pt')
+            (out / 'tmp.pt').replace(out / 'last.pt')
+        if step % SNAPSHOT_EVERY == 0:
+            torch.save(dict(net=net.state_dict(), ema=ema.state_dict(), step=step), out / f'snap-{step:06d}.pt')
+    print('done', file=log, flush=True)
+
+
+if __name__ == '__main__':
+    train(sys.argv[1], int(sys.argv[2]), sys.argv[3].split(',') if len(sys.argv) > 3 else F.INSTRUMENTS)

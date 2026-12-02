@@ -60,7 +60,7 @@ def continuo(parts: dict, instrument: str, seed: int = 0, score_key: str | None 
     rng = np.random.default_rng(seed)
     at = clock(parts)
     sung = [p for p in parts.get('sung', parts['events']) if p in parts['events']]
-    bass_part = next((n for n in parts['events'] if n not in sung), sung[-1])   # a continuo part if there is one
+    bass_part = parts.get('continuo') or next((n for n in parts['events'] if n not in sung), sung[-1])   # a continuo part if there is one
     scale, lead = realize.key_info(parts, score_key)
     if parts.get('figures'):
         chords = realize.chords_from_figures(parts['events'][bass_part], parts['figures'], scale)

@@ -20,8 +20,8 @@ def write_choir(lib, cast):
     (lib / 'choirs' / 'test.json').write_text(json.dumps(cast))
 
 
-def test_tempo_default_is_72(lib):
-    assert choir.tempo('bwv14.5', None) == 72
+def test_tempo_with_no_flag_or_table_is_left_to_the_score(lib):
+    assert choir.tempo('bwv14.5', None) is None
 
 
 def test_tempo_from_table(lib):

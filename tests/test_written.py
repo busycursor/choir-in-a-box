@@ -80,3 +80,12 @@ def test_an_organ_part_is_played_as_written_on_the_organ(tmp_path):
     notes = accompany.notes_for(parts, 'organ')
     assert {n.midi for n in notes} == {64, 67, 72, 48}
     assert any(n.voice == 'pedal' for n in notes)
+
+
+def test_an_organ_known_by_its_instrument_alone_is_played_as_written(tmp_path):
+    # as some editions export it: staves named "MusicXML Part", the instrument an electric organ
+    parts = score(tmp_path, [(1, [64, 67, 72], '')] * 4, [(4, 48, '')], name='MusicXML Part', inst='ElectricOrgan')
+    assert list(parts['written']) == ['MusicXML Part', 'MusicXML Part 2']   # both staves, neither lost to the other's name
+    notes = accompany.notes_for(parts, 'organ')
+    assert {n.midi for n in notes} == {64, 67, 72, 48}
+    assert any(n.voice == 'pedal' for n in notes)

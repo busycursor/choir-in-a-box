@@ -1,8 +1,11 @@
 """Download the sampled instruments from the Versilian Community Sample Library
 (VCSL, CC0): a Flemish harpsichord (every note it was recorded on, both takes,
 and the release sounds) and a Steinway B grand (its pedal-down recordings at
-three dynamics, soft, middle and loud: about 730 MB of its 1.3 GB). The organ is synthesized and
-needs nothing.
+three dynamics, soft, middle and loud: about 730 MB of its 1.3 GB); and from
+the Versilian Studios Chamber Orchestra (VSCO-2 CE, CC0) the strings' held,
+vibrato notes at two dynamics, the guide strings (strings.py): a solo violin,
+violin, viola and cello sections, and a solo double bass (about 310 MB). The
+organ is synthesized and needs nothing.
 
 Each instrument's pitch is measured, not read from its file names: the
 harpsichord's files are named an octave below what they sound. The offset is
@@ -11,6 +14,7 @@ can measure an octave off), applied to every file. The result is
 engine/instruments/<instrument>/map.json, what sampler.py plays from.
 
   VCSL: Versilian Studios, CC0. github.com/sgossner/VCSL
+  VSCO-2 CE: Versilian Studios, CC0. github.com/sgossner/VSCO-2-CE
 
 Usage: python -m chorale.fetch_instruments   (files already there are skipped)
 """
@@ -23,11 +27,17 @@ import soundfile as sf
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'engine' / 'instruments'
-RAW = 'https://raw.githubusercontent.com/sgossner/VCSL/master/'
-TREE = 'https://api.github.com/repos/sgossner/VCSL/git/trees/master?recursive=1'
-INSTRUMENTS = {
-    'harpsichord': ('Chordophones/Zithers/Harpsichord, Flemish/', lambda p: p.endswith('.wav')),
-    'piano': ('Chordophones/Zithers/Grand Piano, Steinway B/', lambda p: '/Sus/' in p and '_Close_' in p and re.search(r'_vl[234]_', p)),
+RAW = 'https://raw.githubusercontent.com/sgossner/{}/master/'
+TREE = 'https://api.github.com/repos/sgossner/{}/git/trees/master?recursive=1'
+WAV = lambda p: p.endswith('.wav')
+INSTRUMENTS = {   # name: (library, folder, which files)
+    'harpsichord': ('VCSL', 'Chordophones/Zithers/Harpsichord, Flemish/', WAV),
+    'piano': ('VCSL', 'Chordophones/Zithers/Grand Piano, Steinway B/', lambda p: '/Sus/' in p and '_Close_' in p and re.search(r'_vl[234]_', p)),
+    'violin': ('VSCO-2-CE', 'Strings/Solo Violin/Arco Vib/', WAV),
+    'violins': ('VSCO-2-CE', 'Strings/Violin Section/susVib/', WAV),
+    'violas': ('VSCO-2-CE', 'Strings/Viola Section/susvib/', WAV),
+    'cellos': ('VSCO-2-CE', 'Strings/Cello Section/susvib/', WAV),
+    'bass': ('VSCO-2-CE', 'Strings/Solo Contrabass/SusVib/', WAV),
 }
 NAMES = 'C C# D D# E F F# G G# A A# B'.split()
 
@@ -67,8 +77,16 @@ def measured_midi(file: Path, guess: int) -> int:
     return best if best is not None else guess
 
 
+def layer_of(path: str) -> int:
+    """A sample's dynamic layer, 1 the softest: VCSL's _vl2_, VSCO's _v1/_v3 or _p/_f."""
+    name = Path(path).name
+    if m := re.search(r'_vl?(\d)(?:_|\.)', name):
+        return int(m.group(1))
+    return {'p': 1, 'f': 2}.get(m.group(1), 0) if (m := re.search(r'_([pf])\.wav$', name)) else 0
+
+
 def fetch(name: str, tree: list) -> Path:
-    prefix, want = INSTRUMENTS[name]
+    library, prefix, want = INSTRUMENTS[name]
     files = [x['path'] for x in tree if x['type'] == 'blob' and x['path'].startswith(prefix) and want(x['path'])]
     dest = OUT / name
     dest.mkdir(parents=True, exist_ok=True)
@@ -76,7 +94,7 @@ def fetch(name: str, tree: list) -> Path:
     def one(path):
         f = dest / Path(path).name
         if not f.exists():
-            f.write_bytes(_get(RAW + urllib.parse.quote(path)))
+            f.write_bytes(_get(RAW.format(library) + urllib.parse.quote(path)))
         return path, f
 
     with ThreadPoolExecutor(8) as ex:
@@ -84,18 +102,19 @@ def fetch(name: str, tree: list) -> Path:
     named = [(path, f, named_midi(path)) for path, f in got]
     shifts = sorted(measured_midi(f, guess) - guess for path, f, guess in named if 'Rel' not in Path(path).name)
     shift = shifts[len(shifts) // 2]
-    layer = lambda path: int(m.group(1)) if (m := re.search(r'_vl(\d)_', Path(path).name)) else 0
     entries = [{'file': f.name, 'midi': guess + shift, 'release': 'Rel' in Path(path).name, 'take': Path(path).parent.name,
-                'layer': layer(path)} for path, f, guess in named]
+                'layer': layer_of(path)} for path, f, guess in named]
     (dest / 'map.json').write_text(json.dumps(sorted(entries, key=lambda e: (e['release'], e['midi'], e['file'])), indent=1) + '\n')
     print(f'{name}: {len(entries)} samples, sounding {shift:+d} semitones from their names', flush=True)
     return dest
 
 
 def main() -> None:
-    tree = json.loads(_get(TREE))['tree']
-    for name in INSTRUMENTS:
-        fetch(name, tree)
+    trees = {}
+    for name, (library, *_) in INSTRUMENTS.items():
+        if library not in trees:
+            trees[library] = json.loads(_get(TREE.format(library)))['tree']
+        fetch(name, trees[library])
 
 
 if __name__ == '__main__':
