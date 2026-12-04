@@ -382,6 +382,7 @@ def test_a_trial_may_train_with_an_input_awaiting_the_users_decision_named_but_n
     from chorale.string_net import train as T, render as R
     monkeypatch.setattr(T, 'audit_failures', lambda: [])
     monkeypatch.setattr(R, 'NOT_CARRIED', {'at_q': 'bookkeeping', 'contact': 'pending', 'speed': 'pending'})
+    monkeypatch.setattr(R, 'CANT_CARRY', {'at_q'})                  # contact and speed undecided, for this test
     with pytest.raises(SystemExit, match='contact'):
         T.gate()                                                    # a full run: refused
     T.gate(pending={'contact', 'speed'})                            # a trial naming both: allowed

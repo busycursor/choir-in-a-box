@@ -116,6 +116,7 @@ def curves_of(d):
     lab = lab.copy(); lab[:, 4] = -1; lab[:, 5] = -1   # as the player sends them: no string label, no source
     return dict(f0=d['f0'].copy(), onset=d['onset'].copy(), pitch=d['pitch4'].copy(), bowed=d['bowed4'].copy(), ring=d['ring4'].copy(), start=d['start4'].copy(),
                 loud=d['loud'].copy(), down=d['down'].copy() if 'down' in d else np.zeros(T, np.int8),
+                bow_pos=d['bow_pos'].copy() if 'bow_pos' in d else np.full(T, np.nan, np.float32),
                 contact=np.full(T, float(d.get('contact', np.nan)), np.float32),
                 speed=np.full(T, float(d.get('speed', np.nan)), np.float32), labels=lab.copy())
 
@@ -381,6 +382,64 @@ def check_double_stop(run):
                 with_source_bach=out['bach'], passed=bool(both >= 0.5 and over <= 4.0))
 
 
+def check_direction(run):
+    """A stroke's direction flipped: the render changes where it was flipped, more than elsewhere."""
+    from chorale.string_net import train as T
+    d = np.load(DATA / 'bach' / f'{T.HELD_OUT[1]}.npz')
+    c = cut(curves_of(d), 0, 800)
+    if not c['down'].any():
+        return dict(check='bow direction', result='no direction in the held-out passage', passed=None)
+    base = render(run, c, 'violin')
+    c2 = {k: v.copy() for k, v in c.items()}
+    a, b = 300, 400
+    c2['down'][a:b] = -c2['down'][a:b]
+    flip = render(run, c2, 'violin')
+    inside = float(np.abs(flip[:, a:b] - base[:, a:b]).mean())
+    outside = float(np.abs(flip[:, 600:] - base[:, 600:]).mean())
+    return dict(check='bow direction', change_where_flipped=round(inside, 4), change_elsewhere=round(outside, 4),
+                passed=bool(inside > 2 * outside))
+
+
+def held_out_urmp():
+    from chorale.string_net import train as T
+    f = next((DATA / 'urmp').glob(f'*{T.HELD_OUT[0]}*vn*.npz'), None) or next((DATA / 'urmp').glob(f'*{T.HELD_OUT[0]}*.npz'))
+    d = np.load(f)
+    a = int(np.argmax(d['loud'] > d['loud'].max() - 25))
+    return d, a, cut(curves_of(d), a, a + int(12 * F.FRAME_HZ))
+
+
+def check_urmp_brightness(run):
+    """The held-out URMP piece from its own curves: its top end within 3 dB of the recording's."""
+    d, a, c = held_out_urmp()
+    m = render(run, c, F.INSTRUMENTS[c['labels'][0, 0]])
+    rec = top_end(d['mel'][:, a:a + int(12 * F.FRAME_HZ)].astype(np.float32))
+    got = top_end(m)
+    return dict(check='brightness against URMP', recording_db=round(rec, 1), rendered_db=round(got, 1),
+                passed=bool(abs(got - rec) <= 3.0))
+
+
+def check_bach_inputs_dont_brighten(run):
+    """Direction, place on the bow and start kinds exist only in the Bach data (lossy, 10-16 kHz): sent as the player
+    sends them on the held-out URMP line (every start a new stroke, the bow alternating, frog to tip and back), its top
+    end within 3 dB of the same line with them unknown, so they mean the bow, not that source."""
+    d, a, c = held_out_urmp()
+    inst = F.INSTRUMENTS[c['labels'][0, 0]]
+    base = render(run, c, inst)
+    c2 = {k: v.copy() for k, v in c.items()}
+    c2['start'] = np.where(c2['start'] > 0, S4.NEW_STROKE, 0).astype(c2['start'].dtype)
+    sign = -1
+    for t in range(c2['start'].shape[1]):
+        if c2['start'][:, t].any():
+            sign = -sign
+        c2['down'][t] = sign if c2['bowed'][:, t].any() else 0
+    from chorale.string_net import bach as B
+    c2['bow_pos'] = B.bow_pos_of(c2['down'], c2['start'])
+    told = render(run, c2, inst)
+    diff = top_end(told) - top_end(base)
+    return dict(check='direction, place and start kinds as the player sends them: no brighter',
+                top_end_change_db=round(diff, 2), passed=bool(abs(diff) <= 3.0))
+
+
 def check_double_stop_top(run):
     """A double stop's energy above 10 kHz no higher than one note's (3 dB): the Bach data, where double stops are,
     holds nothing above its wall, so those bands are learnt from the others."""
@@ -394,6 +453,35 @@ def check_double_stop_top(run):
     hi = lambda m: float(10 * np.log10(np.exp(2 * m[centres() > 10000][:, 10:100]).sum() + 1e-12))
     return dict(check='double stop: nothing extra above 10 kHz', over_one_note_db=round(hi(two) - hi(one), 2),
                 passed=bool(hi(two) - hi(one) <= 3.0))
+
+
+def measure_contact_speed(run):
+    """Not a gate: what sending the player's own contact point and bow speed would do (option B, against the player
+    sending them unknown, as now): the Chaconne's bars 64-68 and 125-128 performed, rendered both ways; the change in
+    top end, flatness and loudness."""
+    from chorale import pipeline, string_player as sp
+    w = PROJECT / 'engine/scratch/chaconne'
+    parts = pipeline.build_parts(w / 'chaconne.musicxml', w / 'parts.json', literal=True)
+    played = sp.perform(parts, 'Violin', 0, 1, 1.0, 0)
+    out = {}
+    for b0, b1 in ((64, 68), (125, 128)):
+        q0, q1 = 2 + (b0 - 1) * 3, 2 + b1 * 3
+        sel = [p for p in played if q0 <= p.at_q < q1]
+        lo = min(p.start for p in sel) - 0.3
+        for p in sel:
+            p.start -= lo; p.end -= lo
+        T = int((max(p.end for p in sel) + 0.5) * F.FRAME_HZ)
+        c = S4.of_played(sel, 'violin', T)
+        c2 = {k: v.copy() for k, v in c.items()}
+        for p in sel:
+            a, b = int(p.start * F.FRAME_HZ), min(T, int(p.end * F.FRAME_HZ))
+            c2['contact'][a:b], c2['speed'][a:b] = p.contact, p.speed
+        m1, m2 = render(run, c, 'violin'), render(run, c2, 'violin')
+        out[f'bars {b0}-{b1}'] = dict(top_end_db=round(top_end(m2) - top_end(m1), 2),
+                                      flatness=round(flatness(m2) - flatness(m1), 4),
+                                      loudness_db=round(heard_db(m2) - heard_db(m1), 2))
+    return dict(check='contact and speed sent as the player decides them, against unknown (a measurement)',
+                **out, passed=None)
 
 
 def main(run, labels_only=False):
@@ -432,14 +520,23 @@ def main(run, labels_only=False):
         results.append(dict(check='violin pizzicato: no sustain', drop_at_half_a_second_db=round(drop, 1),
                             passed=bool(drop >= 20)))
     for fn in (check_new_stroke, check_string, check_string_own_curves, check_ringing, check_double_stop, check_double_stop_top,
-               check_direction, check_urmp_brightness, check_bach_inputs_dont_brighten):
+               check_direction, check_urmp_brightness, check_bach_inputs_dont_brighten, measure_contact_speed):
         results.append(fn(run))
     return finish(run, results)
 
 
 def finish(run, results):
-    plain = lambda v: float(v) if isinstance(v, (np.floating, np.integer)) else bool(v) if isinstance(v, np.bool_) else v
-    results = [{k: plain(v) for k, v in r.items()} for r in results]
+    def plain(v):   # numpy numbers to Python ones, inside tuples, lists and dicts too
+        if isinstance(v, (np.floating, np.integer)):
+            return float(v)
+        if isinstance(v, np.bool_):
+            return bool(v)
+        if isinstance(v, (list, tuple)):
+            return [plain(x) for x in v]
+        if isinstance(v, dict):
+            return {k: plain(x) for k, x in v.items()}
+        return v
+    results = [plain(r) for r in results]
     for r in results:
         print(('PASS ' if r['passed'] else 'n/a  ' if r['passed'] is None else 'FAIL ') + json.dumps(r), flush=True)
     (R.RUNS / run / f'trial-{WHICH}.json').write_text(json.dumps(results, indent=1))

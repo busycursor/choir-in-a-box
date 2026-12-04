@@ -207,6 +207,54 @@ def add_bow_pos() -> int:
         np.savez(f, **d); done += 1
     return done
 
+
+EQ_SMOOTH = 9        # mel bands a tone balance is smoothed over (no notches: the room and microphone's broad tilt)
+EQ_MAX_DB = 12.0
+
+
+def long_term(mel: np.ndarray) -> np.ndarray:
+    """A recording's long-term tone balance: each band's RMS over its sounding frames (log magnitude, as the mel)."""
+    p = np.exp(2 * mel.astype(np.float32))
+    loud = p.sum(0)
+    on = loud > loud.max() * 1e-3
+    return np.log(p[:, on].mean(1) + 1e-12) / 2
+
+
+def tone_match(mel: np.ndarray, ref: np.ndarray, top: float):
+    """A recording's broad tone balance brought to the reference's (the microphone, room and mastering taken out,
+    the playing kept): the smoothed difference of long-term balances, its level over 200-2000 Hz left as it was,
+    applied below the recording's wall (top Hz) only, at most EQ_MAX_DB either way. Returns the mel and the
+    correction in dB a band."""
+    from chorale.string_net import train as T
+    c = T.mel_centres()
+    d = ref - long_term(mel)
+    d = np.convolve(np.pad(d, EQ_SMOOTH // 2, mode='edge'), np.ones(EQ_SMOOTH) / EQ_SMOOTH, 'valid')
+    d -= d[(c > 200) & (c < 2000)].mean()
+    lim = EQ_MAX_DB * np.log(10) / 20
+    d = np.clip(d, -lim, lim) * (c < top)
+    return np.maximum(mel + d[:, None].astype(mel.dtype), MEL_FLOOR).astype(mel.dtype), d * 20 / np.log(10)
+
+
+def urmp_balance() -> np.ndarray:
+    """The reference: URMP's violin recordings' long-term tone balance, the median over the recordings."""
+    from chorale.string_net import build as BLD
+    curves = [long_term(np.load(f)['mel']) for f in sorted((BLD.OUT / 'urmp').glob('AuSep_*_vn_*.npz'))]
+    return np.median(np.array(curves), 0)
+
+
+def match_tones() -> int:
+    """tone_match on every built Bach movement not yet matched (its correction kept, eq_db)."""
+    from chorale.string_net import build as BLD
+    ref, done = urmp_balance(), 0
+    for f in sorted((BLD.OUT / 'bach').glob('*.npz')):
+        d = dict(np.load(f))
+        if 'eq_db' in d:
+            continue
+        mel, eq = tone_match(d['mel'].astype(np.float32), ref, float(d['top_hz']))
+        d.update(mel=mel.astype(np.float16), eq_db=eq.astype(np.float32))
+        np.savez(f, **d); done += 1
+    return done
+
 ROOT_NAME = 'bach-violin'
 KEPT = ('emil-telmanyi', 'john-garner', 'ko-donghwi', 'minji-kim', 'misc', 'oliver-colbentson')   # licensed, on disk
 ON_PITCH = 0.8               # a movement is kept when this share of its lone notes is heard on its written pitch
@@ -403,8 +451,9 @@ def build(only: str | None = None) -> dict:
         labels = np.repeat(F.label_ids(dict(instrument='violin', technique='ordinario', mute='none', fault='none',
                                             string='unknown', source='bach'))[None], T, axis=0)
         mel, loud, gain = level_match(mel, loud)   # its mastering gain taken out
+        mel, eq = tone_match(mel, urmp_balance(), top_hz(y))   # and its microphone and room's tone balance
         np.savez(out_dir / f"{r['filename']}.npz", mel=mel.astype(np.float16), f0=top_line.astype(np.float32),
-                 loud=loud.astype(np.float32), gain_db=np.float32(gain), onset=onset, labels=labels, pitch4=c['pitch'], bowed4=c['bowed'],
+                 loud=loud.astype(np.float32), gain_db=np.float32(gain), eq_db=eq.astype(np.float32), onset=onset, labels=labels, pitch4=c['pitch'], bowed4=c['bowed'],
                  ring4=c['ring'], start4=c['start'], down=down, contact=np.float32(np.nan), speed=np.float32(np.nan),
                  top_hz=np.float32(top_hz(y)), strings_from=np.array('search'), bow_pos=bow_pos_of(down, c['start']))
     return report

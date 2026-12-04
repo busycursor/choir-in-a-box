@@ -294,8 +294,12 @@ CARRIED = {
     'event:gap': 'the bow lifted off crossing strings: the note\'s string rings on from there',
     'event:drop': 'the bow dropped: the note stops, its thud mixed in (play_instrument)',
 }
-CANT_CARRY = {'at_q', 'voice', 'beyond'}   # agreed with the user as not carried (bookkeeping; no data measures bow
-# force, heard through the fault it makes): training starts with NOT_CARRIED holding only these
+CANT_CARRY = {'at_q', 'voice', 'beyond', 'contact', 'speed'}   # not carried, and why: at_q and voice bookkeeping;
+# beyond, no data measures bow force (heard through the fault it makes); contact and speed (decided with the user's
+# leave, 2026-12-03), the data knows them only for sul ponticello and sul tasto notes and 222 cello notes, and sent
+# on every note (trial-4b) they changed the tone by under 0.2 dB but the loudness by 1-1.7 dB: an effect no
+# recording taught. Contact still reaches the renderer through those two techniques. Training starts with
+# NOT_CARRIED holding only these.
 NOT_CARRIED = {
     'voice': 'which of a chord\'s lines a note is (bookkeeping: each note is on its own string)',
     'beyond': 'how far past the tone\'s window the bow\'s weight went (heard through the fault it makes; no data '

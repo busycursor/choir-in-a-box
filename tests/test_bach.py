@@ -82,3 +82,18 @@ def test_the_place_on_the_bow_runs_frog_to_tip_on_a_down_bow_and_back_on_an_up_b
     assert pos[0] < 0.1 and pos[19] > 0.9 and pos[10] > pos[5]            # one down-bow over a slurred change
     assert pos[20] > 0.9 and pos[39] < 0.1                                # the up-bow back
     assert np.isnan(pos[45])                                              # no stroke known: unknown
+
+
+def test_a_movements_tone_balance_is_brought_to_the_reference_smoothly_and_below_its_wall():
+    import numpy as np
+    from chorale.string_net import train as T
+    centres = T.mel_centres()
+    ref = np.full(128, -6.0)
+    mel = np.full((128, 50), -6.0, np.float32); mel[centres > 4000] += 1.0       # 8.7 dB brighter up top
+    out, eq = B.tone_match(mel, ref, top=12000.0)
+    lt = lambda m: np.log(np.exp(2 * m).mean(1)) / 2
+    mid = (centres > 5000) & (centres < 10000)
+    assert np.abs(lt(out)[mid] - ref[mid]).max() < 0.3                           # brought to the reference
+    assert np.allclose(out[centres > 12500], mel[centres > 12500])               # untouched above the wall
+    below = centres < 12000                                                      # (above the wall: no content)
+    assert np.abs(np.diff(eq[below])).max() < 1.0                                # smooth across the bands (dB)
