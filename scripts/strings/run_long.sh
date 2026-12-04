@@ -1,6 +1,6 @@
 #!/bin/bash
 # The overnight run: training kept awake (caffeinate), restarted from its last checkpoint if it stops, then
-# evaluated. Usage: scripts/strings/run_long.sh <name> <steps> [train.py options: strings=4 init=<run> ...]
+# evaluated. Usage: scripts/strings/run_long.sh <name> <steps> [train.py options: init=<run>]
 cd "$(dirname "$0")/../.." || exit 1
 NAME=$1; STEPS=$2; shift 2   # the rest passed on to train.py
 PY=engine/strings/.venv/bin/python

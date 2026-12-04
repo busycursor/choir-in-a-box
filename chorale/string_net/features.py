@@ -23,7 +23,7 @@ MUTES = ['none', 'sordina', 'piombo']
 FAULTS = ['none', 'attack', 'attack-pressure', 'attack-rebond', 'timbre', 'timbre-errors', 'richness',
           'richness-bridge', 'richness-sultasto', 'pitch', 'pitch-errors', 'dynamics', 'other']
 STRINGS = ['unknown', '0', '1', '2', '3']   # low to high, as string_player numbers them
-SOURCES = ['urmp', 'orchidea', 'goodsounds', 'bach']   # appended: the earlier ones keep their indices
+SOURCES = ['urmp', 'orchidea', 'goodsounds']
 
 SILENT_DB = -60.0     # a frame this far under the recording's loudest is silence (no pitch, no onset)
 ONSET_DB = 30.0       # a single note starts where its level first comes within this of its loudest

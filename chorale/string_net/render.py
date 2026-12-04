@@ -35,7 +35,7 @@ def model(run: str, which: str = 'ema', checkpoint: str = 'last.pt'):
     ck = torch.load(RUNS / run / checkpoint, map_location='cpu')
     w = ck[which] if which in ck else ck['net']
     sizes = [w[f'labels.{k}.weight'].shape[0] - 1 for k in range(len([x for x in w if x.startswith('labels.')]))]
-    net = StringNet(strings=ck.get('strings', 1), label_sizes=sizes)   # as it was built: one line or the instrument
+    net = StringNet(label_sizes=sizes)   # with the label sizes it was trained with
     net.load_state_dict(ck[which] if which in ck else ck['net'])
     norm = np.load(RUNS / run / 'norm.npz')
     return net.to(device()).eval(), norm['mean'], norm['std'], ck['step']
@@ -167,57 +167,6 @@ def play_mel(run: str, f0, loud, onset, labels, steps=32, seed=0, which='ema', t
     return (x * std[None, :] + mean[None, :]).T
 
 
-def play_curves4_mel(run: str, c: dict, instrument: str, steps=32, seed=0, which='ema') -> np.ndarray:
-    """A four-string run's spectrogram (mels, frames) for the instrument's curves (strings4.of_played's, or a
-    training recording's: pitch, bowed, ring, start, loud, down, bow_pos, contact, speed, labels)."""
-    from chorale.string_net.model import frame_guide4
-    net, mean, std, _ = model(run, which)
-    d = device()
-    T = c['pitch'].shape[1]
-    t = lambda a: torch.tensor(np.asarray(a, dtype=np.float32))[None].to(d)
-    nan = np.full(T, np.nan, np.float32)
-    guide = frame_guide4(t(c['pitch']), t(c['bowed']), t(c['ring']), t(c['start']), t(c['loud']),
-                         t(c.get('down', np.zeros(T))), t(c.get('bow_pos', nan)), t(c.get('contact', nan)),
-                         t(c.get('speed', nan)))
-    lab = torch.tensor(np.asarray(c['labels'], dtype=np.int64))[None].to(d)
-    x = sample(net, guide, lab, steps=steps, seed=seed, template_gain=TEMPLATE_GAIN.get(instrument, 1.0))[0].cpu().numpy()
-    return (x * std[None, :] + mean[None, :]).T
-
-
-def play_instrument_mel(run: str, played, instrument: str, steps=32, seed=0, which='ema', source=None) -> np.ndarray:
-    """A four-string run's spectrogram (mels, frames) for a performance, played as the instrument (strings4.of_played:
-    the four strings and the bow, every note at once, not voice by voice)."""
-    from chorale.string_net import strings4 as S4
-    frames = int((max(p.end for p in played) + 0.5) * F.FRAME_HZ) + 1
-    return play_curves4_mel(run, S4.of_played(played, instrument, frames, source), instrument, steps, seed, which)
-
-
-def play_instrument(run: str, played, instrument: str, steps=32, seed=0, which='ema') -> np.ndarray:
-    """A performance as the instrument, and a dropped bow's thud mixed in where it falls (no recording has one to
-    learn: string_faults.thud, at the dropped note's loudness, as the guide strings play it)."""
-    from chorale import string_faults
-    y = to_sound(play_instrument_mel(run, played, instrument, steps, seed, which))
-    rng = np.random.default_rng(seed)
-    for p in played:
-        drop = next((at for k, at in p.events if k == 'drop'), None)
-        if drop is None:
-            continue
-        a = int((p.start + drop) * F.SR)
-        peak = 10 ** (float(level_to_db(np.array([np.median(p.level)]), instrument)[0]) / 20)
-        z = string_faults.thud(peak, F.SR, rng).astype(np.float32)
-        if a + len(z) > len(y):
-            y = np.concatenate([y, np.zeros(a + len(z) - len(y), np.float32)])
-        y[a:a + len(z)] += z
-    return y
-
-
-@lru_cache(maxsize=8)
-def strings_of(run: str) -> int:
-    """What a run was built for: 1, one line at a time; 4, the instrument (1 for a run not here)."""
-    path = RUNS / run / 'last.pt'
-    return int(torch.load(path, map_location='cpu').get('strings', 1)) if path.exists() else 1
-
-
 @lru_cache(maxsize=4)
 def loudness_of_marks(instrument: str) -> dict:
     """The median loudest frame (dB) of OrchideaSOL's ordinary notes at each marked dynamic, for this instrument."""
@@ -274,42 +223,6 @@ FAULT_LABEL = {'scratch': 'attack-pressure', 'squeak': 'richness-sultasto', 'bou
                'bridge': 'richness-bridge', 'unsteady': 'timbre'}   # the player's faults as Good-sounds
 # labels: a crunch is its over-pressed attacks; a whistle, the bow too light, nearest its playing too far over the
 # fingerboard (by ear)
-
-
-# Everything a performance holds (string_player.Played's fields, and its events), and whether the renderer is told it:
-# a test fails when the player gains something neither list names, and a training run starts only with NOT_CARRIED
-# empty
-CARRIED = {
-    'start': 'the note sounding from here', 'end': 'to here, then its string rings',
-    'midi': 'its string\'s pitch', 'cents': 'its string\'s pitch (intonation, vibrato, a late finger)',
-    'level': 'the bow\'s loudness, through level_to_db', 'string': 'which of the four strings it sounds on',
-    'legato': 'its start: a finger change inside the stroke, not a new one', 'down': 'the bow\'s direction',
-    'bow_pos': 'where on the bow',
-    'bow_at': 'the string ringing before the bow catches it', 'fault_s': 'how long the fault label lasts',
-    'event:scratch': 'fault label attack-pressure', 'event:squeak': 'fault label richness-sultasto',
-    'event:bounce': 'fault label attack-rebond', 'event:bridge': 'fault label richness-bridge',
-    'event:unsteady': 'fault label timbre',
-    'technique': 'its technique label (pizzicato also plucked: the string rings from its start, unbowed)',
-    'mute': 'its mute label',
-    'event:gap': 'the bow lifted off crossing strings: the note\'s string rings on from there',
-    'event:drop': 'the bow dropped: the note stops, its thud mixed in (play_instrument)',
-}
-CANT_CARRY = {'at_q', 'voice', 'beyond', 'contact', 'speed'}   # not carried, and why: at_q and voice bookkeeping;
-# beyond, no data measures bow force (heard through the fault it makes); contact and speed (decided with the user's
-# leave, 2026-12-03), the data knows them only for sul ponticello and sul tasto notes and 222 cello notes, and sent
-# on every note (trial-4b) they changed the tone by under 0.2 dB but the loudness by 1-1.7 dB: an effect no
-# recording taught. Contact still reaches the renderer through those two techniques. Training starts with
-# NOT_CARRIED holding only these.
-NOT_CARRIED = {
-    'voice': 'which of a chord\'s lines a note is (bookkeeping: each note is on its own string)',
-    'beyond': 'how far past the tone\'s window the bow\'s weight went (heard through the fault it makes; no data '
-              'measures bow force)',
-    'at_q': 'where the note is written (bookkeeping, not sound)',
-    'contact': 'where the bow touches the string: training knows it only for sul ponticello and sul tasto notes and '
-               '222 cello notes, so a performance sends it only through those techniques (the user to decide)',
-    'speed': 'the bow\'s speed: training knows it only for 222 cello notes, so a performance doesn\'t send it (the '
-             'user to decide)',
-}
 
 
 def curves_of_played(played, instrument: str, source='urmp', voice=0):

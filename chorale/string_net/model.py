@@ -29,17 +29,9 @@ def mel_basis():
 
 
 def harmonic_template(f0, basis):
-    """(B, T) pitch in Hz, or (B, T, strings) one a string, to (B, T, mels): where the sounding notes' partials fall
-    in the mel spectrogram, each 1/k as strong, every string's together, nothing where nothing is pitched. Handed to
-    the model beside the frames it makes, so it supplies the tone around the partials, not their places (DDSP's
-    harmonic source; VIOLET hands pitch over as a piano roll)."""
-    if f0.dim() == 3:
-        spec = sum(_partials(f0[..., s], basis) for s in range(f0.shape[-1]))
-        return torch.log1p(10 * (spec @ basis))
-    return torch.log1p(10 * (_partials(f0, basis) @ basis))
-
-
-def _partials(f0, basis):
+    """(B, T) pitch in Hz to (B, T, mels): where a note's partials fall in the mel spectrogram, each 1/k as strong,
+    nothing where nothing is pitched. Handed to the model beside the frames it makes, so it supplies the tone
+    around the partials, not their places (DDSP's harmonic source; VIOLET hands pitch over as a piano roll)."""
     bins = basis.shape[0]
     k = torch.arange(1, HARMONICS + 1, device=f0.device).float()
     pos = f0[..., None] * k / (F.SR / F.N_FFT)
@@ -50,7 +42,7 @@ def _partials(f0, basis):
     lo = lo.long().clamp(0, bins - 2)
     spec.scatter_add_(-1, lo, w * (1 - frac))   # each partial at its exact frequency, between its two nearest bins
     spec.scatter_add_(-1, lo + 1, w * frac)
-    return spec
+    return torch.log1p(10 * (spec @ basis))
 LOUD_REF, LOUD_SPAN = -40.0, 20.0   # dB, centred and scaled for the network
 
 
@@ -59,30 +51,6 @@ def frame_guide(f0, loud, onset):
     pitched = (f0 > 0).float()
     lp = torch.where(f0 > 0, torch.log2(f0.clamp(min=1.0) / 440.0), torch.zeros_like(f0))
     return torch.stack([lp, pitched, (loud - LOUD_REF) / LOUD_SPAN, onset], dim=-1)
-
-
-PER_STRING = 7        # a string's inputs a frame: log2 pitch over A440, sounding, bowed, ringing, and its start
-                      # (a new stroke, a finger change, a start of unknown kind)
-BOW = 8               # the bow's: loudness, direction (1 down, -1 up, 0 unknown), place on the bow and whether it's
-                      # known, contact point and whether known, speed and whether known
-GUIDE1, GUIDE4 = 4, 4 * PER_STRING + BOW
-
-
-def frame_guide4(pitch, bowed, ring, start, loud, down, bow_pos, contact, speed):
-    """The instrument's curves (strings4.curves, of_played) to (B, T, GUIDE4) inputs: each string's (B, 4, T)
-    pitch, bowed, ringing, start; the bow's (B, T) loudness (dB), direction, place (0 frog to 1 tip), contact (share
-    of the string from the bridge), speed (m/s), each of the last three NaN where unknown."""
-    per = []
-    for s in range(4):
-        f0 = pitch[:, s]
-        lp = torch.where(f0 > 0, torch.log2(f0.clamp(min=1.0) / 440.0), torch.zeros_like(f0))
-        st = start[:, s]
-        per += [lp, (f0 > 0).float(), bowed[:, s].float(), ring[:, s].float(),
-                (st == 1).float(), (st == 2).float(), (st == 3).float()]
-    known = lambda x: (torch.isfinite(x).float(), torch.nan_to_num(x, nan=0.0))
-    pk, pv = known(bow_pos); ck, cv = known(contact); sk, sv = known(speed)
-    bow = [(loud - LOUD_REF) / LOUD_SPAN, down.float(), pv, pk, cv * 10, ck, torch.log2(sv.clamp(min=0.01) / 0.2) * sk, sk]
-    return torch.stack(per + bow, dim=-1)
 
 
 NEAR = 2              # frames either side a frame's guide is read with
@@ -168,13 +136,12 @@ class Block(nn.Module):
 
 
 class StringNet(nn.Module):
-    def __init__(self, mels=128, width=384, depth=8, heads=6, strings=1, label_sizes=None):
+    def __init__(self, mels=128, width=384, depth=8, heads=6, label_sizes=None):
         super().__init__()
         self.mels = mels
-        self.strings = strings   # 1: one line, guided by frame_guide; 4: the instrument, by frame_guide4
         self.inp = nn.Linear(2 * mels, width)   # the frames, and the harmonic template beside them
         self.register_buffer('basis', mel_basis(), persistent=False)
-        self.guide1 = nn.Linear((GUIDE4 if strings == 4 else GUIDE1) * (2 * NEAR + 1), width)
+        self.guide1 = nn.Linear(4 * (2 * NEAR + 1), width)
         self.guide2 = nn.Linear(width * (2 * NEAR + 1), width)
         # each label's values and its unknown (the last); a run trained before a value was added keeps its own sizes
         self.label_sizes = list(label_sizes or LABEL_SIZES)
@@ -195,7 +162,7 @@ class StringNet(nn.Module):
         return torch.cat([a.sin(), a.cos()], dim=-1)
 
     def forward(self, x, t, guide, labels, template_gain=1.0):
-        """x: (B, T, mels) noisy frames; t: (B,) flow time; guide: (B, T, GUIDE1 or GUIDE4); labels: (B, T, 6) frame by frame (or
+        """x: (B, T, mels) noisy frames; t: (B,) flow time; guide: (B, T, 4); labels: (B, T, 6) frame by frame (or
         (B, 6) for the whole window), -1 for unknown."""
         B, T, _ = x.shape
         c = self.guide2(near(nn.functional.gelu(self.guide1(near(guide)))))
@@ -208,12 +175,7 @@ class StringNet(nn.Module):
         c = c + self.time(self.time_features(t))[:, None, :]
         i = torch.arange(T, device=x.device)
         mask = (i[None, :] - i[:, None]).abs() <= WINDOW if T <= LONG else None   # a long piece: in blocks
-        if self.strings == 4:   # each string's pitch where it sounds
-            lp = guide[..., 0:4 * PER_STRING:PER_STRING]
-            on = guide[..., 1:4 * PER_STRING:PER_STRING]
-            f0 = torch.where(on > 0, 440.0 * torch.pow(2.0, lp), torch.zeros_like(lp))
-        else:
-            f0 = torch.where(guide[..., 1] > 0, 440.0 * torch.pow(2.0, guide[..., 0]), torch.zeros_like(guide[..., 0]))
+        f0 = torch.where(guide[..., 1] > 0, 440.0 * torch.pow(2.0, guide[..., 0]), torch.zeros_like(guide[..., 0]))
         template = harmonic_template(f0, self.basis) * template_gain   # leaned on at render (> 1: where partials go)
         h = self.inp(torch.cat([x, template], dim=-1))
         for b in self.blocks:

@@ -238,40 +238,7 @@ def check_goodsounds_unbuilt():
         print(f'  {n:5}  {k}')
 
 
-def check_strings4():
-    """The instrument as four strings: every recording has its curves; no string sounds below its open pitch; one
-    string bowed at a time (these recordings are single lines); and how much rings."""
-    print('\n== Four strings: per source, share of sounding frames bowed on each string (low to high), ringing, and faults')
-    fails = []
-    for source in ('urmp', 'orchidea', 'goodsounds', 'bach'):
-        bowed, ring, n, below, many, missing, frm = np.zeros(4), np.zeros(4), 0, 0, 0, 0, collections.Counter()
-        for f, d in recordings(source):
-            if 'pitch4' not in d:
-                missing += 1; continue
-            inst = labels_of(d)['instrument']
-            frm[str(d['strings_from'])] += 1
-            b, r, p = d['bowed4'], d['ring4'], d['pitch4']
-            n += int(b.any(0).sum()); bowed += b.sum(1); ring += r.sum(1)
-            # a single line bows one string at a time; Bach's chords two, three only rolling over
-            many += int((b.sum(0) > (1 if source != 'bach' else 3)).sum())
-            for s in range(4):
-                on = p[s] > 0
-                if on.any() and labels_of(d)['technique'] != 'harmonic':
-                    low = 440 * 2 ** ((OPEN[inst][s] - 0.5 - 69) / 12)
-                    below += int((p[s][on] < low).sum())
-        if missing:
-            fails.append(f'strings4: {missing} {source} recordings without four-string curves')
-        if below:
-            fails.append(f'strings4: {below} {source} frames sounding below their string')
-        if many:
-            fails.append(f'strings4: {many} {source} frames with more strings bowed than a bow can hold')
-        if n:
-            print(f'  {source:10} bowed {np.round(bowed / n, 2).tolist()}  ringing (frames per bowed frame) '
-                  f'{np.round(ring / n, 2).tolist()}  strings from {dict(frm)}  below open {below}')
-    return fails
-
-
-CHECKS = (check_strings, check_strings4, check_pitch, check_goodsounds_faults, check_goodsounds_columns, check_fault_extent,
+CHECKS = (check_strings, check_pitch, check_goodsounds_faults, check_goodsounds_columns, check_fault_extent,
           check_loudness, check_onsets, check_coverage, check_goodsounds_unbuilt)
 
 

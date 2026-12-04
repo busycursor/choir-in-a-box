@@ -81,7 +81,7 @@ def test_a_performance_becomes_frame_curves(monkeypatch):
     assert abs(loud[at(0.25)] + 25) < 0.5 and abs(loud[at(1.25)] + 15) < 0.5
     assert onset[at(0.0)] == 1 and onset[at(1.0)] == 1 and onset.sum() == 2
     # the string goes unknown: this model learnt a known string only from the close-miked single-note libraries, and
-    # renders their bright sound for it (measured on the Chaconne: 11-12 dB more over 4 kHz); see render.NOT_CARRIED
+    # renders their bright sound for it (measured on the Chaconne: 11-12 dB more over 4 kHz)
     assert F.STRINGS[labels[at(0.25), 4]] == 'unknown' and F.STRINGS[labels[at(1.25), 4]] == 'unknown'
     assert F.FAULTS[labels[at(1.1), 3]] == 'attack-pressure' and F.FAULTS[labels[at(1.4), 3]] == 'none'   # its crunch, then not
 
@@ -180,57 +180,6 @@ def test_only_the_sounding_stretches_are_played_each_with_a_plain_seed(monkeypat
     y = R.play_sounding('run', f0, loud, np.zeros(T, np.float32), np.zeros(6, np.int64))
     assert len(calls) == 2 and sum(calls) < T / 3        # two short stretches, not the whole length
     assert len(y) == T * F.HOP and y[800 * F.HOP] == 0    # silent between them
-
-
-def test_everything_a_performance_holds_is_either_given_to_the_renderer_or_named_as_not():
-    """A field or event the player gains can't slip past the renderer unnoticed: each is in CARRIED or NOT_CARRIED."""
-    import dataclasses, re
-    from pathlib import Path
-    from chorale import string_player as sp
-    from chorale.string_net import render as R
-    fields = {f.name for f in dataclasses.fields(sp.Played)} - {'events'}   # its kinds are named one by one
-    events = {'event:' + e for e in re.findall(r"ev\.append\(\('(\w+)'", Path(sp.__file__).read_text())}
-    named = set(R.CARRIED) | set(R.NOT_CARRIED)
-    assert not set(R.CARRIED) & set(R.NOT_CARRIED)
-    assert fields | events == named, (fields | events) ^ named
-
-
-def test_a_carried_field_changes_what_the_renderer_is_given_and_one_not_carried_does_not():
-    """CARRIED and NOT_CARRIED proven by behaviour: each field or event changed on one note, the renderer's inputs
-    (the instrument's curves: each string's pitch, bowed, ringing, start; the bow; the labels) change exactly when
-    it's carried."""
-    import dataclasses
-    from chorale import string_player as sp
-    from chorale.string_net import render as R
-    k = int(0.5 * sp.CURVE_HZ)
-    def note(**kw):
-        base = dict(start=0.1, end=0.6, midi=69, cents=np.zeros(k), level=np.full(k, 0.5), down=True, string=2,
-                    events=[], voice=0, fault_s=0.0)
-        base.update(kw)
-        return sp.Played(**base)
-    from chorale.string_net import strings4 as S4
-    def given(p):   # what the four-string renderer is given: the instrument's curves (strings4.of_played)
-        return S4.of_played([p, note(start=1.0, end=1.5, midi=71)], 'violin', int(2.0 * F.FRAME_HZ))
-    def same(a, b):
-        return all(np.array_equal(a[k], b[k], equal_nan=a[k].dtype.kind == 'f') for k in a)
-    ref = given(note())
-    changes = {'start': dict(start=0.2), 'end': dict(end=0.7), 'midi': dict(midi=70), 'cents': dict(cents=np.full(k, 10.0)),
-               'level': dict(level=np.full(k, 0.8)), 'string': dict(string=3), 'voice': dict(voice=1),
-               'fault_s': dict(events=[('scratch', 0.0)], fault_s=0.2), 'event:scratch': dict(events=[('scratch', 0.0)], fault_s=0.1),
-               'event:squeak': dict(events=[('squeak', 0.0)], fault_s=0.1),
-               'event:bounce': dict(events=[('bounce', 0.0)], fault_s=0.1),
-               'event:bridge': dict(events=[('bridge', 0.0)], fault_s=0.1),
-               'event:unsteady': dict(events=[('unsteady', 0.0)], fault_s=0.1),
-               'down': dict(down=False), 'legato': dict(legato=True), 'bow_at': dict(bow_at=0.05), 'beyond': dict(beyond=1.0),
-               'contact': dict(contact=0.2), 'speed': dict(speed=0.5), 'at_q': dict(at_q=3.0),
-               'bow_pos': dict(bow_pos=np.full(k, 0.9)),
-               'technique': dict(technique='sul_tasto'), 'mute': dict(mute='sordina'),
-               'event:gap': dict(events=[('gap', 0.0)]), 'event:drop': dict(events=[('drop', 0.0)])}
-    assert set(changes) == set(R.CARRIED) | set(R.NOT_CARRIED)
-    for name, kw in changes.items():
-        base = given(note(events=[('scratch', 0.0)], fault_s=0.1)) if name == 'fault_s' else ref
-        changed = not same(given(note(**kw)), base)
-        assert changed == (name in R.CARRIED), (name, changed)
 
 
 def test_a_quiet_moment_inside_a_note_stays_sounding(monkeypatch):
@@ -349,17 +298,13 @@ def test_the_loudest_a_player_asks_is_never_past_the_loudest_the_data_holds(monk
     assert db.max() <= -22.6 + 1e-6 and db[0] < db[1]   # still rising below the top
 
 
-def test_training_refuses_to_start_while_an_input_is_neither_carried_nor_agreed_impossible(monkeypatch):
-    from chorale.string_net import train as T, render as R
+def test_training_refuses_to_start_while_the_audit_fails(monkeypatch):
+    from chorale.string_net import train as T
     monkeypatch.setattr(T, 'audit_failures', lambda: [])
-    monkeypatch.setattr(R, 'NOT_CARRIED', {'at_q': 'bookkeeping', 'legato': 'not yet'})
-    with pytest.raises(SystemExit, match='legato'):
-        T.gate()
-    monkeypatch.setattr(R, 'NOT_CARRIED', {'at_q': 'bookkeeping'})
-    T.gate()                                                        # only what's agreed can't be carried: it starts
+    T.gate()                                                        # the data fit to train on: it starts
     monkeypatch.setattr(T, 'audit_failures', lambda: ['pitch: 3 notes off their labels'])
     with pytest.raises(SystemExit, match='pitch'):
-        T.gate()                                                    # the data's audit failing stops it too
+        T.gate()                                                    # the data's audit failing stops it
 
 
 def test_the_audit_says_what_fails():
@@ -378,13 +323,3 @@ def test_a_crunching_attack_lasts_while_it_is_noisy_though_it_is_loud_at_once():
     assert 25 <= F.attack_frames(loud, onset, mel) <= 35                # by its noise, the crunch's length
 
 
-def test_a_trial_may_train_with_an_input_awaiting_the_users_decision_named_but_nothing_else(monkeypatch):
-    from chorale.string_net import train as T, render as R
-    monkeypatch.setattr(T, 'audit_failures', lambda: [])
-    monkeypatch.setattr(R, 'NOT_CARRIED', {'at_q': 'bookkeeping', 'contact': 'pending', 'speed': 'pending'})
-    monkeypatch.setattr(R, 'CANT_CARRY', {'at_q'})                  # contact and speed undecided, for this test
-    with pytest.raises(SystemExit, match='contact'):
-        T.gate()                                                    # a full run: refused
-    T.gate(pending={'contact', 'speed'})                            # a trial naming both: allowed
-    with pytest.raises(SystemExit, match='speed'):
-        T.gate(pending={'contact'})                                 # only what it names

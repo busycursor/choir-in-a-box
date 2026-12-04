@@ -3,7 +3,7 @@ tremolo, harmonics, staccato, accent; each note's technique and mute reaching th
 import numpy as np
 
 from chorale import string_player as sp
-from chorale.string_net import features as F, strings4 as S4
+from chorale.string_net import features as F, render as R
 
 
 def score(tmp_path, notes, words=(), bpm=60):
@@ -74,17 +74,15 @@ def test_staccato_sounds_short_accent_leans_on_the_start_harmonic_without_vibrat
     assert p[4].technique == 'harmonic' and np.ptp(p[4].cents[len(p[4].cents) // 3:]) < 5
 
 
-def test_the_technique_and_mute_reach_the_renderer_and_pizzicato_is_plucked(tmp_path):
+def test_the_technique_and_mute_reach_the_renderer(tmp_path):
     p = play(score(tmp_path, [(69, 1, ()), (69, 1, ())], words=[(0, 'con sord.'), (1, 'pizz.')]))
     lo = p[0].start
     for x in p:
         x.start -= lo; x.end -= lo
-    c = S4.of_played(p, 'violin', int(3 * F.FRAME_HZ))
-    at = lambda s: int(round(s * F.FRAME_HZ))   # frames as the curves place them
+    labels = R.curves_of_played(p, 'violin')[3]
+    at = lambda s: int(s * F.FRAME_HZ)
     a, b = at((p[0].start + p[0].end) / 2), at(p[1].start + 0.1)
-    assert F.TECHNIQUES[c['labels'][b, 1]] == 'pizzicato' and F.MUTES[c['labels'][a, 2]] == 'sordina'
-    s = p[1].string
-    assert c['bowed'][s, b] == 0 and c['ring'][s, b] == 1 and c['start'][s, at(p[1].start)] == S4.NEW_STROKE
+    assert F.TECHNIQUES[labels[b, 1]] == 'pizzicato' and F.MUTES[labels[a, 2]] == 'sordina'
 
 
 def _events(parts, skill, seeds=range(6)):
