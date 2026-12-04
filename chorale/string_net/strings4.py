@@ -8,7 +8,10 @@ Per string, per frame:
   rings;
 - bowed: the bow on it (the note being played);
 - ring: sounding with the bow off it. An open string rings until it's played again; a stopped one until it's
-  played again or the hand moves away (a note stopped more than HAND_SPAN from it), at most RING_MAX_S;
+  played again or the hand moves away (a note stopped more than HAND_SPAN from it), at most RING_MAX_S. In a
+  performance (of_played) a ringing string also stops once it has died RING_UNDER_DB under what the bow is playing
+  on another string: under that it isn't heard, and left ringing the renderer sounds it too loud (it has no level
+  per string), burying the bowed note;
 - start: where a note begins: a new stroke, a finger change inside one (a slur), or a start of unknown kind.
 """
 from dataclasses import dataclass
@@ -19,6 +22,7 @@ from chorale.string_net import features as F
 
 NEW_STROKE, FINGER, UNKNOWN = 1, 2, 3
 RING_MAX_S = 2.0
+RING_UNDER_DB = 6.0   # a ringing string stops once this far under the bowed note (by ear, Chaconne 10:20-10:40)
 
 
 @dataclass
@@ -84,6 +88,29 @@ def curves(notes: list[Note], kind: str, frames: int) -> dict:
     return out
 
 
+def mask_ringing(out: dict, loud: np.ndarray, rate: float, notes: list[Note]) -> None:
+    """In place: a string ringing after its note (not a finger down before the bow catches it) stops where its
+    level, dying at rate dB a frame from the bow's loudness when the bow left it, is RING_UNDER_DB under the loudness
+    of what's bowed on another string. Where nothing is bowed it rings on."""
+    frames = out['pitch'].shape[1]
+    pre = np.zeros((4, frames), bool)
+    for n in notes:
+        if n.bowed_from > 0 and not n.plucked:
+            a = int(np.clip(round(n.start * F.FRAME_HZ), 0, frames))
+            pre[n.string, a:a + int(round(n.bowed_from * F.FRAME_HZ)) + 1] = True
+    other = out['bowed'].astype(bool)
+    for s in range(4):
+        bowed_elsewhere = np.delete(other, s, axis=0).any(0)
+        last = None
+        for t in range(frames):
+            if out['bowed'][s, t]:
+                last = (t, loud[t])
+            elif out['ring'][s, t] and not pre[s, t] and last is not None and bowed_elsewhere[t] \
+                    and last[1] - rate * (t - last[0]) < loud[t] - RING_UNDER_DB:
+                out['ring'][s, t] = 0
+                out['pitch'][s, t] = 0.0
+
+
 def of_played(played, kind: str, frames: int, source=None) -> dict:
     """A performance as one instrument: its four strings (curves() from each played note on the string the player
     fingered it, slurred notes starting as finger changes) and the bow frame by frame: its loudness (the loudest
@@ -134,6 +161,7 @@ def of_played(played, kind: str, frames: int, source=None) -> dict:
             last = (t, loud[t])
         elif ring_any[t] and last is not None:
             loud[t] = max(-90.0, last[1] - rate * (t - last[0]))
+    mask_ringing(out, loud, R.RING_DB_S[kind] / F.FRAME_HZ, notes)
     import dataclasses
     # the labels from every note, whichever line of a chord it's in (a lower note's fault too); the source left
     # unsaid unless asked (the model learnt it dropped half the time: no recording's room or microphone claimed)
