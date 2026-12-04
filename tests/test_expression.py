@@ -43,3 +43,17 @@ def test_the_guide_voice_sings_the_note():
     y = guide.sing([(0.0, 2.0, 57)], 'Alto', 2.5).astype(np.float32)
     f0, _, _ = librosa.pyin(y, fmin=100, fmax=600, sr=24000)
     assert abs(np.nanmedian(f0) - 220.0) < 5
+
+
+def test_a_cresc_or_dim_inside_other_words_still_swells():
+    s = shape([(0, 'p'), (16, 'f')], words=[(0, 'poco a poco cresc.')])
+    assert expression.LEVEL['p'] < s.level(8) < expression.LEVEL['f']
+    d = shape([(0, 'f'), (16, 'p')], words=[(0, 'sempre dim.')])
+    assert expression.LEVEL['p'] < d.level(8) < expression.LEVEL['f']
+    assert shape([(0, 'f'), (16, 'p')], words=[(0, 'decresc.')]).level(8) < expression.LEVEL['f']   # not a cresc.
+
+
+def test_sf_accents_its_note_and_the_dynamic_before_it_goes_on():
+    s = shape([(0, 'p'), (8, 'sf')])
+    assert s.level(9) == expression.LEVEL['p']          # not held at forte after it
+    assert s.accent(8) > 0 and s.accent(9) == 0          # the note it's written on, louder

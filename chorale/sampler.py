@@ -226,7 +226,7 @@ def play_curves(played: list, instrument: str, seed: int = 0) -> np.ndarray:
     each pitch is read from its own recording and the two crossfaded, as a finger changes a sounding string; a note
     that follows on the same string takes the string over from the one before. Not normalized: a section's players
     add up."""
-    from chorale import string_faults
+    from chorale import string_faults, fault_takes
     from chorale.string_player import CURVE_HZ
     if not played:
         return np.zeros((0, 2))
@@ -293,10 +293,15 @@ def play_curves(played: list, instrument: str, seed: int = 0) -> np.ndarray:
             y[:k] *= np.sqrt(np.linspace(0, 1, k))[:, None]
         peak = float(np.abs(y[:held]).max()) if held else 0.0
         for kind, at in p.events:
-            if kind == 'scratch' and p.fault_s > 0 and instrument in GRAB_OF:
-                # the stroke started too heavy: the bow grabs the string before it speaks, and the tone comes in
-                # as the grab dies away
-                g = _grab(GRAB_OF[instrument][min(p.string, 3)])
+            if kind in fault_takes.CLASS_OF and p.fault_s > 0:
+                # the fault itself, recorded: a note played with this fault near this pitch, shifted to it, the
+                # tone coming in as the fault ends (the crunch's bow grab where Good-sounds isn't installed)
+                midi = p.midi + float(np.mean(p.cents)) / 100
+                g = fault_takes.take(kind, instrument, midi, p.fault_s + GRAB_TONE_S, rng)
+                if g is None and kind == 'scratch' and instrument in GRAB_OF:
+                    g = _grab(GRAB_OF[instrument][min(p.string, 3)])
+                if g is None:
+                    continue
                 a = int(at * SR)
                 b = min(len(y), a + len(g))
                 if b <= a:
@@ -307,7 +312,7 @@ def play_curves(played: list, instrument: str, seed: int = 0) -> np.ndarray:
                 tone = np.clip((np.arange(b - a) / SR - p.fault_s) / GRAB_TONE_S, 0, 1)
                 y[a:b] = y[a:b] * tone[:, None] + (g * np.sqrt(1 - tone))[:, None]
                 continue
-            if kind != 'drop':   # whistles: no sound for them yet
+            if kind != 'drop':
                 continue
             z = string_faults.thud(peak, SR, rng)
             a = int(at * SR)

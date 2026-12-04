@@ -301,3 +301,101 @@ def test_a_part_once_played_is_kept_and_reused_until_something_that_made_it_chan
     assert np.array_equal(first[0][0], again[0][0])
     strings.render(parts, 1, 0, 0.5, keep=tmp_path)           # another skill: played afresh
     assert len(played) == 2
+
+
+def _n(step, octave, voice, slur=None, alter=0, rest=False, dur=1, kind='16th', lyric=None):
+    pitch = '<rest/>' if rest else (f'<pitch><step>{step}</step>' + (f'<alter>{alter}</alter>' if alter else '')
+                                      + f'<octave>{octave}</octave></pitch>')
+    notations = ''.join(f'<slur type="{t}" number="{n}"/>' for t, n in (slur or []))
+    return (f'<note>{pitch}<duration>{dur}</duration><voice>{voice}</voice><type>{kind}</type>'
+            + (f'<notations>{notations}</notations>' if notations else '')
+            + (f'<lyric><text>{lyric}</text></lyric>' if lyric else '') + '</note>')
+
+
+def test_slurs_between_two_voices_on_one_staff_join_the_notes_they_are_written_on(tmp_path):
+    """Bariolage written as two voices (the Chaconne's bars 228-235): each slur starts in one voice and stops in the
+    other, and MusicXML pairs a start with its stop by number, in time. Read in file order, the second voice's starts
+    take the next bar's stops instead."""
+    v1 = (_n('F', 4, 1, [('start', 1)]) + _n('A', 4, 1, [('stop', 1)]) + _n(0, 0, 1, rest=True)
+          + _n('A', 4, 1, [('stop', 1)]) + _n(0, 0, 1, rest=True) + _n('A', 4, 1, [('stop', 2)])
+          + _n(0, 0, 1, rest=True, dur=2, kind='eighth'))
+    v2 = (_n('D', 4, 2) + _n(0, 0, 2, rest=True) + _n('A', 4, 2, [('start', 1)]) + _n(0, 0, 2, rest=True)
+          + _n('B', 4, 2, [('start', 2)], alter=-1) + _n(0, 0, 2, rest=True, dur=3, kind='eighth'))
+    bar2 = (_n('C', 5, 1, [('start', 1)], dur=2, kind='eighth') + _n('D', 5, 1, dur=2, kind='eighth')
+            + _n('E', 5, 1, [('stop', 1)], dur=4, kind='quarter'))
+    attrs = '<attributes><divisions>4</divisions><time><beats>2</beats><beat-type>4</beat-type></time></attributes>'
+    tempo = '<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type><sound tempo="60"/></direction>'
+    xml = f'''<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1"><part-list>
+<score-part id="P1"><part-name>Soprano</part-name></score-part>
+<score-part id="P2"><part-name>Violino</part-name></score-part></part-list>
+<part id="P1"><measure number="1">{attrs}{tempo}{_n('C', 5, 1, dur=8, kind='half', lyric='A')}</measure>
+<measure number="2">{_n('C', 5, 1, dur=8, kind='half', lyric='A')}</measure></part>
+<part id="P2"><measure number="1">{attrs}{v1}<backup><duration>8</duration></backup>{v2}</measure>
+<measure number="2">{bar2}</measure></part></score-partwise>'''
+    path = tmp_path / 's.musicxml'; path.write_text(xml)
+    parts = pipeline.build_parts(path, tmp_path / 'parts.json', literal=True)
+    assert parts['strings']['Violino']['slurs'] == [[0.0, 0.25], [0.5, 0.75], [1.0, 1.25], [2.0, 3.0]]
+
+
+def test_a_hairpin_is_read_where_the_file_puts_it_in_time_even_inside_a_held_note(tmp_path):
+    # Kross's swells on each half-beat of the Chaconne's arpeggio bars sit under held chords: written with <offset>,
+    # each is read at its own time, a start paired with the next stop of its number
+    from chorale import pipeline
+    def wedge(kind, offset):
+        return (f'<direction placement="below"><direction-type><wedge type="{kind}" number="1"/></direction-type>'
+                f'<offset>{offset}</offset><voice>1</voice></direction>')
+    pins = ''.join(wedge(k, o) for k, o in [('crescendo', 0), ('stop', 2), ('diminuendo', 2), ('stop', 4),
+                                            ('crescendo', 4), ('stop', 6)])
+    xml = f'''<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1"><part-list>
+<score-part id="P1"><part-name>Soprano</part-name></score-part><score-part id="P2"><part-name>Violino I</part-name></score-part>
+</part-list>
+<part id="P1"><measure number="1"><attributes><divisions>4</divisions><time><beats>3</beats><beat-type>4</beat-type></time></attributes>
+<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type><sound tempo="60"/></direction>
+<note><pitch><step>C</step><octave>5</octave></pitch><duration>12</duration><voice>1</voice><lyric><text>A</text></lyric></note></measure></part>
+<part id="P2"><measure number="1"><attributes><divisions>4</divisions><time><beats>3</beats><beat-type>4</beat-type></time></attributes>
+{pins}<note><pitch><step>A</step><octave>4</octave></pitch><duration>12</duration><voice>1</voice></note></measure></part>
+</score-partwise>'''
+    (tmp_path / 's.musicxml').write_text(xml)
+    parts = pipeline.build_parts(tmp_path / 's.musicxml', tmp_path / 'parts.json', literal=True)
+    assert parts['marks']['Violino I']['hairpins'] == [[0.0, 0.5, 'cresc'], [0.5, 1.0, 'dim'], [1.0, 1.5, 'cresc']]
+
+
+def _goodsounds_here():
+    from chorale import fault_takes
+    return fault_takes.available()
+
+
+def test_a_fault_take_is_a_real_faulty_note_at_the_notes_pitch():
+    import pytest
+    from chorale import fault_takes
+    if not _goodsounds_here():
+        pytest.skip('Good-sounds not installed')
+    rng = np.random.default_rng(0)
+    for kind, midi in (('scratch', 69), ('squeak', 76), ('bounce', 72), ('bridge', 64), ('unsteady', 67)):
+        y = fault_takes.take(kind, 'violin', midi, 0.6, rng)
+        assert y is not None and len(y) >= int(0.5 * sampler.SR)
+        seg = y[int(0.2 * sampler.SR):int(0.5 * sampler.SR)]
+        spec = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
+        f = np.fft.rfftfreq(len(seg), 1 / sampler.SR)
+        hz = 440 * 2 ** ((midi - 69) / 12)
+        # the note's partials are there (the fault's noise or wavering on top)
+        near = lambda h: spec[(f > h * 0.97) & (f < h * 1.03)].max()
+        # clearly over the gaps between them (a crunch fills those gaps with noise for its first 0.4 s; near the
+        # bridge the fundamental is weak and the upper partials carry the note: the faults themselves)
+        assert max(near(k * hz) for k in (1, 2, 3, 4)) > 2 * np.median(spec[(f > hz * 1.1) & (f < hz * 1.4)]), kind
+    assert fault_takes.take('scratch', 'bass', 40, 0.3, rng) is not None     # a double bass borrows the cello's
+
+
+def test_the_guide_strings_play_every_fault_the_player_makes(monkeypatch):
+    import pytest
+    if not _goodsounds_here():
+        pytest.skip('Good-sounds not installed')
+    sine_sample(monkeypatch)
+    clean = sampler.play_curves([played(0, 0.6)], 'violin')
+    for kind in ('scratch', 'squeak', 'bounce', 'bridge', 'unsteady'):
+        p = played(0, 0.6, events=[(kind, 0.0)]); p.fault_s = 0.3
+        y = sampler.play_curves([p], 'violin')
+        a, b = int(0.1 * sampler.SR), int(0.35 * sampler.SR)
+        assert np.abs(y[a:b] - clean[a:b]).max() > 0.01, kind               # heard, where the fault lasts

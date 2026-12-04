@@ -23,7 +23,7 @@ MUTES = ['none', 'sordina', 'piombo']
 FAULTS = ['none', 'attack', 'attack-pressure', 'attack-rebond', 'timbre', 'timbre-errors', 'richness',
           'richness-bridge', 'richness-sultasto', 'pitch', 'pitch-errors', 'dynamics', 'other']
 STRINGS = ['unknown', '0', '1', '2', '3']   # low to high, as string_player numbers them
-SOURCES = ['urmp', 'orchidea', 'goodsounds']
+SOURCES = ['urmp', 'orchidea', 'goodsounds', 'bach']   # appended: the earlier ones keep their indices
 
 SILENT_DB = -60.0     # a frame this far under the recording's loudest is silence (no pitch, no onset)
 ONSET_DB = 30.0       # a single note starts where its level first comes within this of its loudest
@@ -110,15 +110,81 @@ def orchidea_labels(path) -> dict | None:
                 midi=midi_of(note) if note else None)
 
 
-def goodsounds_fault(klass: str | None) -> str:
-    """A Good-sounds note's label as a fault: its good notes are none; its bad ones by what's bad."""
+def goodsounds_fault(klass: str | None) -> str | None:
+    """A Good-sounds note's label as a fault, one name for one fault whichever instrument recorded it (the violin's
+    "errors" are the cello's "stability-errors", its "bridge" the cello's "ponticello"). A deliberate crescendo,
+    decrescendo, tremolo, uneven loudness or vibrato is none: the loudness and pitch curves carry what it is. None
+    for a class too coarse to say what's wrong (the improvement recordings' "bad-attack", "bad-richness",
+    "bad-dynamics"): such a note isn't built."""
     if not klass or klass.startswith('good') or klass.startswith('scale-good'):
         return 'none'
-    k = klass.replace('scale-', '').replace('bad-', '')
-    for f in sorted(FAULTS, key=len, reverse=True):
-        if f != 'none' and k.startswith(f):
-            return f
-    return 'other'
+    k = klass.replace('scale-', '').replace('bad-', '').replace('-stability', '')
+    if k.startswith('dynamics-') or k in ('pitch-vibrato',):
+        return 'none'
+    named = {'attack-pressure': 'attack-pressure', 'attack-rebond': 'attack-rebond', 'pitch-errors': 'pitch',
+             'pitch': 'pitch', 'timbre-errors': 'timbre', 'timbre': 'timbre', 'richness-bridge': 'richness-bridge',
+             'richness-ponticello': 'richness-bridge', 'richness-sultasto': 'richness-sultasto'}
+    if k in named:
+        return named[k]
+    if k.startswith('timbre'):   # a scale's timbre fault (staccato and the like)
+        return 'timbre'
+    return None
+
+
+ATTACK_FAULTS = ('attack-pressure', 'attack-rebond')   # faults of a stroke's start: labelled over its attack only
+ATTACK_DB, ATTACK_MAX_S = 3.0, 0.8   # an attack lasts until the note is within this of its held level, at most this
+ATTACK_NOISE = 1.5   # ... and until its spectral flatness is within this factor of its held tone's (a crunch is loud
+                     # at once, and noisy: Good-sounds' over-pressed attacks stay noisy a median 360 ms, good notes 58)
+
+# Good-sounds' bow columns (222 cello notes) as numbers: where the bow touches, as a share of the string's length from
+# the bridge, and its speed in m/s, each category's middle within the ranges Askenfelt measured violinists play in
+# (bow-bridge distance about 1/50 to 1/5 of the string; bow speed about 0.05 to 1 m/s)
+CONTACT = {'ponticello': 0.02, 'middle': 0.08, 'tasto': 0.2}
+SPEED = {'slow': 0.1, 'medium': 0.3, 'fast': 0.8}
+
+
+def note_ok(f0: np.ndarray, loud: np.ndarray, want: float | None, string_open: int | None,
+            off_on_purpose: bool = False) -> bool:
+    """Whether a single note's label fits its audio: its held pitch (voiced frames within 20 dB of its loudest) not
+    below the open string it's labelled on, and within 50 cents of its labelled note unless it's out of tune on
+    purpose (Good-sounds' pitch faults)."""
+    v = (f0 > 0) & (loud > loud.max() - 20)
+    if v.sum() < 5:
+        return True
+    m = float(np.median(69 + 12 * np.log2(f0[v] / 440.0)))
+    if string_open is not None and m < string_open - 0.5:
+        return False
+    return off_on_purpose or want is None or abs(m - want) <= 0.5
+
+
+def attack_frames(loud: np.ndarray, onset: np.ndarray, mel: np.ndarray | None = None) -> int:
+    """Frames from a note's start until its level first comes within ATTACK_DB of its held level (the median of its
+    frames within 20 dB of its loudest) and, given its mel spectrogram (log magnitude), its spectral flatness has
+    come within ATTACK_NOISE of its held tone's for three frames running; at most ATTACK_MAX_S."""
+    on = int(np.argmax(onset)) if onset.any() else 0
+    after = loud[on:]
+    near = after > after.max() - 20
+    held = float(np.median(after[near]))
+    reached = np.nonzero(after >= held - ATTACK_DB)[0]
+    n = reached[0] if len(reached) else len(after)
+    if mel is not None:
+        m = np.exp(np.asarray(mel, dtype=np.float32))[:, on:]
+        flat = np.exp(np.mean(np.log(m + 1e-9), 0)) / np.mean(m, 0)
+        tone = float(np.median(flat[near[:flat.shape[0]]]))
+        noisy = next((i for i in range(len(flat)) if flat[i:i + 3].max() < ATTACK_NOISE * tone), len(flat))
+        n = max(n, noisy)
+    return int(min(n, ATTACK_MAX_S * FRAME_HZ))
+
+
+def frame_labels(labels: dict, loud: np.ndarray, onset: np.ndarray, mel: np.ndarray | None = None) -> np.ndarray:
+    """A recording's labels frame by frame (frames, 6): an attack fault on its attack only, none after (as the player
+    sends it: a fault lasts fault_s from the note's start); every other label over the whole recording."""
+    out = np.repeat(label_ids(labels)[None], len(loud), axis=0)
+    if labels['fault'] in ATTACK_FAULTS:
+        on = int(np.argmax(onset)) if onset.any() else 0
+        out[:, 3] = FAULTS.index('none')
+        out[on:on + max(1, attack_frames(loud, onset, mel)), 3] = FAULTS.index(labels['fault'])
+    return out
 
 
 def label_ids(labels: dict) -> np.ndarray:

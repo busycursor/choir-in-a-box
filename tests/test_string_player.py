@@ -1,3 +1,5 @@
+import numpy as np
+
 from chorale import string_player as sp
 
 
@@ -236,16 +238,21 @@ def test_a_fine_player_plays_leaps_and_a_high_chromatic_run_cleanly(tmp_path):
     assert clean(sp.perform(parts, 'Violino I', 0, 1, 1.0, 0))
 
 
-def test_a_passage_no_human_could_play_still_fails_at_skill_1(tmp_path):
-    # F#5 to D7 and back at 16 notes a second: a shift of most of the E string on every note, no open string to help
+def test_a_fine_player_plays_leaps_across_the_strings_at_sixteen_notes_a_second_cleanly_and_in_time(tmp_path):
+    # F#5 to D7 and back at 16 notes a second: virtuosos play it (a skill-1 player plays anything humanly possible)
     parts = slurred(tmp_path, [(m, 0.125) for m in [78, 98] * 16], 8, 120)
-    assert not clean(sp.perform(parts, 'Violino I', 0, 1, 1.0, 0))
+    played = sp.perform(parts, 'Violino I', 0, 1, 1.0, 0)
+    from chorale.accompany import clock
+    at = clock(parts)
+    assert clean(played) and max(abs(x.start - at(x.at_q, x.at_q)[0]) for x in played) < 0.03
 
 
 def test_a_fine_player_holds_a_long_note_steady_changing_bow_unheard(tmp_path):
     p = sp.perform(line(tmp_path, [(72, 8)]), 'Violino I', 0, 1, 1.0, 0)[0]
     assert not p.events
-    assert float(p.level[50:].max() - p.level[50:].min()) < 0.03
+    body = p.level[50:]
+    assert float(np.abs(np.diff(body)).max()) * sp.LEVEL_DB < 0.2   # no step where the bow changes
+    assert float(body.max() - body.min()) * sp.LEVEL_DB < 8.0        # a slow swell or fade, never a jump
 
 
 # The body as a floor: invariants of the output, whatever the skill.
@@ -307,7 +314,16 @@ def test_a_weak_bow_doesnt_sweep_its_level(tmp_path):
     import numpy as np
     x = sp.perform(line(tmp_path, [(74, 4)]), 'Violino I', 0, 1, 0.3, 0)[0]
     body = x.level[int(0.1 * sp.CURVE_HZ):-int(0.1 * sp.CURVE_HZ)]
-    assert np.ptp(body) < 0.15   # a swell along the stroke, not a dial turned up and down
+    # reversals of more than a dB (a weak player's heard bow change is a smaller, short dip)
+    smooth = np.convolve(body, np.ones(60) / 60, mode='valid')
+    turns, peak, trough, going = 0, smooth[0], smooth[0], 0
+    for v in smooth:
+        peak, trough = max(peak, v), min(trough, v)
+        if going >= 0 and v < peak - 1 / sp.LEVEL_DB:
+            turns += going == 1; going, trough = -1, v
+        elif going <= 0 and v > trough + 1 / sp.LEVEL_DB:
+            turns += going == -1; going, peak = 1, v
+    assert turns <= 1   # a swell or fade along the stroke, not a dial turned up and down
 
 
 def test_the_bigger_the_leap_the_further_a_weak_player_lands_off(tmp_path):
@@ -362,8 +378,10 @@ def test_a_lone_player_stops_a_double_stop_and_rolls_a_four_note_chord(tmp_path)
     assert sorted(x.midi for x in two) == [62, 69] and len({round(x.start, 3) for x in two}) == 1   # together
     four = sorted([x for x in p if abs(x.at_q - 2) < 1e-6], key=lambda x: x.start)
     assert sorted(x.midi for x in four) == [55, 62, 71, 79]
-    assert four[0].midi == 55 and four[0].end - four[0].start < 0.2                                  # rolled in
     top, held = (x for x in four if x.midi in (79, 71))
+    pair = [x for x in four if x.midi in (55, 62)]
+    assert len({round(x.start, 6) for x in pair}) == 1 and pair[0].start < top.start < pair[0].end   # rolled in, bowed
+    assert all(x.end - x.start < 0.3 for x in pair)                                                 # then left
     assert abs(top.start - held.start) < 1e-6 and len({x.string for x in four}) == 4                 # four strings
 
 
@@ -372,3 +390,169 @@ def test_a_section_still_shares_a_chord_out_and_an_unreachable_stop_is_left_out(
     assert {x.midi for d in (0, 1) for x in sp.perform(parts, 'Violino I', d, 2, 1.0, 0)} == {64, 72}
     wide = line(tmp_path / 'w' if (tmp_path / 'w').mkdir() is None else tmp_path, [([57, 96], 2)])   # A3 under C7
     assert [x.midi for x in sp.perform(wide, 'Violino I', 0, 1, 1.0, 0)] == [96]
+
+
+# The bow's physics shapes the loudness even when the player aims for one level: a fine player evens it out, not away.
+def _mid_level(x):
+    n = len(x.level)
+    return float(np.median(x.level[n // 4: 3 * n // 4]))
+
+
+def test_at_one_dynamic_the_lowest_string_sounds_louder_than_the_top_one(tmp_path):
+    p = sp.perform(line(tmp_path, [(55, 2), (88, 2)]), 'Violino I', 0, 1, 1.0, 0)   # G3 (G string), E6 (E string)
+    g, e = sorted(p, key=lambda x: x.start)
+    assert g.string == 0 and e.string == 3
+    want = (sp.STRING_DB['violin'][0] - sp.STRING_DB['violin'][3]) / sp.LEVEL_DB
+    assert abs((_mid_level(g) - _mid_level(e)) - want) < 0.02
+
+
+def no_shaping(monkeypatch):
+    """The bow's physics alone, without the player's shaping of a stroke or a long note."""
+    monkeypatch.setattr(sp, 'STROKE_SWELL_DB', (0.0, 0.0))
+    monkeypatch.setattr(sp, 'STROKE_TILT_DB', (0.0, 0.0))
+    monkeypatch.setattr(sp, 'NOTE_SWELL_DB', (0.0, 0.0))
+    monkeypatch.setattr(sp, 'NOTE_TILT_DB', (0.0, 0.0))
+
+
+def test_a_fine_players_down_bow_fades_a_little_toward_the_tip_and_an_up_bow_grows(tmp_path, monkeypatch):
+    no_shaping(monkeypatch)
+    p = sorted(sp.perform(line(tmp_path, [(64, 3), (64, 3)]), 'Violino I', 0, 1, 1.0, 0), key=lambda x: x.start)
+    down, up = p
+    assert down.down and not up.down
+    fall = lambda x: float(np.mean(x.level[20:40]) - np.mean(x.level[-40:-20])) * sp.LEVEL_DB   # dB, start to end
+    assert 0.3 < fall(down) < 3.0 and -3.0 < fall(up) < -0.3
+
+
+def test_separate_short_notes_take_a_faster_bow_and_sound_a_little_louder_than_long_ones(tmp_path, monkeypatch):
+    no_shaping(monkeypatch)
+    p = sorted(sp.perform(line(tmp_path, [(64, 2), (64, 0.25), (64, 0.25)]), 'Violino I', 0, 1, 1.0, 0),
+               key=lambda x: x.start)
+    gap = (_mid_level(p[1]) - _mid_level(p[0])) * sp.LEVEL_DB
+    assert 0.5 < gap < 4.0
+
+
+def test_the_physics_is_evened_out_more_by_a_better_player(tmp_path):
+    parts = line(tmp_path, [(55, 2), (88, 2)])
+    spread = lambda sk: abs(np.subtract(*[_mid_level(x) for x in sorted(sp.perform(parts, 'Violino I', 0, 1, sk, 0),
+                                                                           key=lambda x: x.start)]))
+    assert spread(1.0) < spread(0.3)
+
+
+def test_a_fine_players_vibrato_differs_from_note_to_note_and_follows_the_bow(tmp_path):
+    p = sorted(sp.perform(line(tmp_path, [(64, 2)] * 6), 'Violino I', 0, 1, 1.0, 0), key=lambda x: x.start)
+    def width(x):
+        c = x.cents[50:-20] - np.median(x.cents[50:-20])
+        return float(np.percentile(np.abs(c), 90))
+    w = np.array([width(x) for x in p])
+    assert w.std() / w.mean() > 0.1                       # not one dial setting for every note
+
+
+def marked(tmp_path, notes, dyns, pins=(), slur=None, bpm=60):
+    """A violin line of (midi, quarters) with dynamics {note index: mark}, hairpins [(first, last, 'cresc'|'dim')],
+    and one slur over notes [a, b]."""
+    from music21 import stream, note, meter, tempo, dynamics, spanner
+    from chorale import pipeline
+    s = stream.Score()
+    sop = stream.Part(); sop.partName = 'Soprano'; sop.append(meter.TimeSignature('4/4'))
+    n = note.Note(72, quarterLength=sum(q for _, q in notes)); n.lyric = 'A'; sop.append(n)
+    sop.insert(0, tempo.MetronomeMark(number=bpm))
+    p = stream.Part(); p.partName = 'Violino I'; p.append(meter.TimeSignature('4/4'))
+    xs = [note.Note(m, quarterLength=q) for m, q in notes]
+    at = 0.0
+    for i, x in enumerate(xs):
+        if i in dyns:
+            p.insert(at, dynamics.Dynamic(dyns[i]))
+        p.insert(at, x); at += x.quarterLength
+    for a, b, kind in pins:
+        p.insert(0, (dynamics.Crescendo if kind == 'cresc' else dynamics.Diminuendo)(xs[a], xs[b]))
+    if slur:
+        p.insert(0, spanner.Slur(xs[slur[0]:slur[1] + 1]))
+    s.insert(0, sop); s.insert(0, p); s.write('musicxml', fp=str(tmp_path / 's.musicxml'))
+    return pipeline.build_parts(tmp_path / 's.musicxml', tmp_path / 'parts.json', literal=True)
+
+
+def test_a_crescendo_inside_one_slur_rises_through_it(tmp_path):
+    parts = marked(tmp_path, [(64, 1)] * 4 + [(64, 2)], {0: 'p', 4: 'f'}, pins=[(0, 3, 'cresc')], slur=(0, 3))
+    p = sorted(sp.perform(parts, 'Violino I', 0, 1, 1.0, 0), key=lambda x: x.start)
+    rise = (_mid_level(p[3]) - _mid_level(p[0])) * sp.LEVEL_DB
+    assert rise > 4.0                                     # one bow, still getting louder
+
+
+def test_a_new_dynamic_is_reached_through_the_note_before_it_not_switched_on(tmp_path):
+    parts = marked(tmp_path, [(64, 2), (64, 2)], {0: 'f', 1: 'p'})
+    first, second = sorted(sp.perform(parts, 'Violino I', 0, 1, 1.0, 0), key=lambda x: x.start)
+    n = len(first.level)
+    fall = (np.mean(first.level[n // 10: n // 4]) - np.mean(first.level[-n // 4: -n // 10])) * sp.LEVEL_DB
+    assert fall > 3.0                                     # easing toward the p before it comes
+    jump = (first.level[-6] - second.level[6]) * sp.LEVEL_DB
+    assert abs(jump) < 6.0                                # no cliff at the change
+
+
+def test_each_stroke_has_its_own_shape_through_the_bow(tmp_path):
+    p = sorted(sp.perform(line(tmp_path, [(64, 1)] * 12), 'Violino I', 0, 1, 1.0, 0), key=lambda x: x.start)
+    tilt = [(np.mean(x.level[-30:-15]) - np.mean(x.level[15:30])) * sp.LEVEL_DB for x in p]
+    assert np.std(tilt) > 1.0                             # some swell, some fade, as a violinist's strokes do
+
+
+# "arpeggio": chords written as chords, played as the figure written out before them (Bach's Chaconne, bar 88 on)
+def _arp_score():
+    model = [(q * 0.125, 0.125, m, 'p', '') for q, m in enumerate([65, 62, 81, 62] * 2)]   # F4 D4 A5 D4, twice
+    chord = [(0.0, 1.0, m, 'p', '') for m in (62, 65, 81)]                               # the chord it spells
+    chords = [(1.0, 1.0, m, 'p', '') for m in (62, 64, 79)] + [(2.0, 1.0, m, 'p', '') for m in (62, 77)]
+    after = [(3.0, 0.5, 74, 'p', ''), (3.5, 0.5, 76, 'p', '')]                            # a single line again
+    slurs = [(0.0, 0.125), (0.25, 0.375), (0.5, 0.625), (0.75, 0.875)]
+    return model + chord + chords + after, slurs
+
+
+def test_chords_marked_arpeggio_are_played_as_the_figure_written_before_them():
+    notes, slurs = _arp_score()
+    out, out_slurs, shape = sp.arpeggios(notes, slurs, [(0.0, 'arpeggio')])
+    at = lambda a, b: [m for o, d, m, *_ in sorted(out) if a - 1e-6 <= o < b - 1e-6]
+    assert at(0, 1) == [65, 62, 81, 62] * 2                       # the written figure, as written (no chord over it)
+    assert at(1, 2) == [64, 62, 79, 62] * 2                       # E4 D4 G5 D4: the same figure on the next chord
+    assert at(2, 3) == [62, 62, 77, 62] * 2                       # two notes: the middle one taken by the lower
+    assert at(3, 4) == [74, 76]                                   # written out again: played as written
+    assert all(d == 0.125 for o, d, *_ in out if 1 <= o < 3)
+    assert (1.0, 1.125) in out_slurs and (2.75, 2.875) in out_slurs   # bowed as the figure is: slurred in pairs
+    assert shape[1.0] == shape[1.875] != shape[2.0]                  # each chord's figure is one shape of the hand
+
+
+def test_a_figure_is_played_from_the_chord_held_under_the_fingers():
+    # the hand stops the chord, one note to a string on neighbouring strings, and the bow rocks across them:
+    # bar 89 (D4 E4 G5): open D, E on the G string, G on the A; bar 102 (D4 Bb4 G5): open D, Bb on the A, G on the E
+    assert sp.chord_shape([62, 64, 79], 'violin') == {62: 1, 64: 0, 79: 2}
+    assert sp.chord_shape([62, 70, 79], 'violin') == {62: 1, 70: 2, 79: 3}
+    m = [64, 62, 79, 62] * 2
+    got = sp.finger(m, [i // 2 for i in range(8)], 'violin', [0.13] * 8, strings=[{62: 1, 64: 0, 79: 2}[x] for x in m])
+    assert [s for s, _ in got] == [0, 1, 2, 1] * 2
+
+
+def test_a_double_stop_is_fingered_as_a_chord_not_its_top_alone(tmp_path):
+    # G4 under E5: the open E with G4 two strings down can't be bowed together; a violinist takes E5 on the A string
+    # over G4 on the D, and holds both. B4 D5 F#5 (Chaconne bar 180): all three stopped, none left out
+    p = sp.perform(line(tmp_path, [([67, 76], 2), ([71, 74, 78], 2)]), 'Violino I', 0, 1, 1.0, 0)
+    two = sorted((x for x in p if abs(x.at_q) < 1e-6), key=lambda x: x.midi)
+    assert [x.midi for x in two] == [67, 76] and two[1].string - two[0].string == 1
+    assert len({round(x.start, 4) for x in two}) == 1 and all(x.end - x.start > 1.0 for x in two)
+    assert sorted(x.midi for x in p if abs(x.at_q - 2) < 1e-6) == [71, 74, 78]
+
+
+def test_a_pitch_two_voices_share_is_one_note_of_the_figure():
+    # Chaconne bar 204: D4 in two voices under D5 and G5 is a three-note chord, middle D5, not D4 twice
+    notes = [(0.0, 1.0, m, 'p', '') for m in (62, 62, 74, 79)] + [(1.0, 0.5, 74, 'p', '')]
+    out, _, _ = sp.arpeggios(notes, [], [(0.0, 'arpeggio')])
+    assert [m for o, d, m, *_ in sorted(out) if o < 1] == [74, 62, 79, 62] * 2
+
+
+def test_a_fine_players_long_notes_move_as_solo_violinists_do(tmp_path):
+    # the Bach Violin Dataset's violinists (Garner, Ko, Kim, Telmanyi; 931 lone notes of 0.6 s and more, vibrato's
+    # own wobble smoothed out): a median 7 dB within a note's middle, an arch that falls 1-2 dB by its end
+    p = sorted(sp.perform(line(tmp_path, [(64 + (i % 5), 1.5) for i in range(40)]), 'Violino I', 0, 1, 1.0, 0),
+               key=lambda x: x.start)
+    def middle(x):
+        n = len(x.level); return np.asarray(x.level[int(0.1 * n):int(0.9 * n)]) * sp.LEVEL_DB
+    rng = [np.percentile(middle(x), 90) - np.percentile(middle(x), 10) for x in p]
+    assert 5.0 < np.median(rng) < 9.5
+    shape = np.median([np.interp(np.linspace(0, 1, 15), np.linspace(0, 1, len(middle(x))), middle(x) - middle(x).mean())
+                       for x in p], 0)
+    assert shape[7] - shape[-1] > 1.5

@@ -49,7 +49,7 @@ def save(path, y):
 
 
 class Later:
-    """A rendering whose sound is made later, on the CPU, once training has the GPU back."""
+    """A rendering whose spectrogram is made now and its sound (BigVGAN, on the GPU) when it's measured."""
     def __init__(self, path, mel):
         self.path, self.mel, self.y = path, mel, None
 
@@ -64,15 +64,49 @@ def play(run, path, *args, **kw):
     return Later(path, R.play_mel(run, *args, **kw))
 
 
+def line4(f0, loud, onset, inst, labels):
+    """A one-line test (a scale, a swell) as the instrument: each note on the string the fingering search puts it,
+    the curves strings4 makes, the loudness and labels as given."""
+    from chorale.string_net import strings4 as S4
+    starts = list(np.nonzero(onset)[0]) + [len(f0)]
+    segs = []
+    for a, b in zip(starts, starts[1:]):
+        v = np.nonzero(f0[a:b] > 0)[0]
+        if len(v):
+            segs.append((a, a + v[-1] + 1))
+    midis = [sp.in_range(int(round(69 + 12 * np.log2(np.median(f0[a:b]) / 440))), inst) for a, b in segs]
+    strings = [x for x, _ in sp.finger(midis, [None] * len(midis), inst, [(b - a) / F.FRAME_HZ for a, b in segs])]
+    notes = [S4.Note(a / F.FRAME_HZ, b / F.FRAME_HZ, s, f0[a:b].astype(np.float32), True)
+             for (a, b), s in zip(segs, strings)]
+    c = S4.curves(notes, inst, len(f0))
+    lab = np.asarray(labels)
+    c.update(loud=np.asarray(loud, np.float32), labels=lab if lab.ndim == 2 else np.repeat(lab[None], len(f0), 0))
+    return c
+
+
+def play_line(run, path, f0, loud, onset, labels, inst, which):
+    """A one-line test through a run: as one line, or (a four-string run) as the instrument."""
+    if R.strings_of(run) == 4:
+        return Later(path, R.play_curves4_mel(run, line4(f0, loud, onset, inst, labels), inst, which=which))
+    return play(run, path, f0, loud, onset, labels, which=which)
+
+
 def held_out(run, out, which, name, seconds=12.0):
     d = np.load(PROJECT / f'engine/strings/data/urmp/{name}.npz')
     loud = d['loud']
     a = int(np.argmax(loud > loud.max() - 25))
     n = int(seconds * F.FRAME_HZ)
     f0, ld, on = d['f0'][a:a + n], loud[a:a + n], d['onset'][a:a + n]
-    y = play(run, out / f'{name}-model.wav', f0, ld, on, d['labels'], which=which)
+    lab = d['labels'] if d['labels'].ndim == 1 else d['labels'][a:a + n]   # one set, or one a frame
+    if R.strings_of(run) == 4 and 'pitch4' in d:   # the recording's own four-string curves
+        cut = lambda k: d[k][..., a:a + n]
+        c = dict(pitch=cut('pitch4'), bowed=cut('bowed4'), ring=cut('ring4'), start=cut('start4'), loud=ld,
+                 labels=lab if np.asarray(lab).ndim == 2 else np.repeat(np.asarray(lab)[None], len(f0), 0))
+        y = Later(out / f'{name}-model.wav', R.play_curves4_mel(run, c, F.INSTRUMENTS[int(np.asarray(lab).reshape(-1, 6)[0, 0])], which=which))
+    else:
+        y = play(run, out / f'{name}-model.wav', f0, ld, on, lab, which=which)
     Later(out / f'{name}-recording.wav', d['mel'][:, a:a + n].astype(np.float32)).sound()   # CPU only
-    inst = F.INSTRUMENTS[int(d['labels'][0])]
+    inst = F.INSTRUMENTS[int(d['labels'].reshape(-1, 6)[0, 0])]
     return ('measure', y, f0, ld, LOWEST[inst])
 
 
@@ -83,8 +117,8 @@ def scale(run, out, which, inst):
     f0 = np.concatenate([np.r_[np.full(n_note - 6, F.hz_of(m)), np.zeros(6)] for m in range(low, low + 13)])
     loud = np.where(f0 > 0, R.level_to_db(np.full(len(f0), 0.55), inst), -90.0).astype(np.float32)
     on = np.zeros(len(f0), dtype=np.float32); on[::n_note] = 1.0
-    y = play(run, out / f'scale-{inst}.wav', f0.astype(np.float32), loud, on, R.labels_for(inst, source='orchidea'),
-             which=which)
+    y = play_line(run, out / f'scale-{inst}.wav', f0.astype(np.float32), loud, on, R.labels_for(inst, source='orchidea'),
+                  inst, which)
     return ('measure', y, f0, loud, LOWEST[inst])
 
 
@@ -97,7 +131,7 @@ def dynamics(run, out, which, inst='violin'):
     lv = np.concatenate([np.r_[np.full(n_note - 8, l), np.full(8, -1.0)] for l in levels])
     loud = np.where(lv >= 0, R.level_to_db(np.clip(lv, 0, 1), inst), -90.0).astype(np.float32)
     on = np.zeros(len(f0), dtype=np.float32); on[::n_note] = 1.0
-    y = play(run, out / f'dynamics-{inst}.wav', f0, loud, on, R.labels_for(inst, source='urmp'), which=which)
+    y = play_line(run, out / f'dynamics-{inst}.wav', f0, loud, on, R.labels_for(inst, source='urmp'), inst, which)
     return ('measure', y, f0, loud, LOWEST[inst])
 
 
@@ -105,7 +139,10 @@ def performance(run, out, which, parts, key, name, skill=1.0, source='urmp'):
     inst = parts['strings'][key]['instrument']
     played = sp.perform(parts, key, 0, 1, skill, 0)
     f0, loud, on, labels = R.curves_of_played(played, inst, source=source)
-    y = play(run, out / f'{name}.wav', f0, loud, on, labels, which=which)
+    if R.strings_of(run) == 4:   # the instrument: every note at once
+        y = Later(out / f'{name}.wav', R.play_instrument_mel(run, played, inst, which=which))   # source unsaid
+    else:
+        y = play(run, out / f'{name}.wav', f0, loud, on, labels, which=which)
     return ('measure', y, f0, loud, LOWEST[inst]), y
 
 

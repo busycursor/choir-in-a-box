@@ -37,7 +37,9 @@ type, syllable, syllables]]}}: type 1 rest, 2 a syllable's first note, 3 it
 continues; phonemes are SoulX ARPAbet (en_...) for English, espeak-ng IPA for
 any other language. A breath is a rest whose word is "<breath>".
 """
-import json, os, re, subprocess, sys, unicodedata  # noqa: E401
+import json, os, re, subprocess, sys, unicodedata, zipfile  # noqa: E401
+import xml.etree.ElementTree as ET
+from music21 import spanner as m21spanner
 from music21 import converter, note as m21note, chord as m21chord, harmony, dynamics as m21dynamics, instrument as m21instrument, \
     expressions as m21expressions, tempo as m21tempo, articulations as m21articulations
 
@@ -46,14 +48,19 @@ opt = {a[2:].split('=')[0]: a.split('=', 1)[1] for a in sys.argv[1:] if a.starts
 flags = {a[2:] for a in sys.argv[1:] if a.startswith('--') and '=' not in a}
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from timing import TempoMap
+from written_marks import written_slurs, written_wedges
 src, out = args[0], args[1]
 
 if src.endswith('.mxl'):  # compressed MusicXML
     data, score = {}, converter.parse(src)
+    with zipfile.ZipFile(src) as z:
+        inner = ET.fromstring(z.read('META-INF/container.xml')).find('.//{*}rootfile').get('full-path')
+        XML = z.read(inner).decode('utf-8')
 else:
     raw = open(src, encoding='utf-8').read()
     data = json.loads(raw) if src.endswith('.json') else {'musicxml': raw}
     score = converter.parseData(data['musicxml'], format='musicxml')
+    XML = data['musicxml']
 TITLE = data.get('title') or (score.metadata.title if score.metadata else None) or os.path.splitext(os.path.basename(src))[0]
 COMPOSER = data.get('composer') or (score.metadata.composer if score.metadata else None) or ''
 if 'transpose' in opt:  # the whole piece moved, as a choir sings it lower when the top is out of reach
@@ -73,9 +80,85 @@ for p in score.parts:
     if p.partName == 'Tenor' and first is not None and first.sign == 'G' and first.line == 2 and not first.octaveChange:
         p.transpose(-12, inPlace=True)
 names = [p.partName for p in score.parts]
+
+
+def repair_slurs(score, xml: str):
+    """Slurs paired as MusicXML means them: a start with the next stop of its number, in time. music21 pairs them in
+    file order, which goes wrong when a slur crosses from one voice to another on a staff (bariolage written as two
+    voices, the Chaconne's bars 228-235: one voice's stops come before the other's starts in the file), and drops a
+    start it never sees closed. The pairs are put back on music21's own notes, so repeats copy them as before."""
+    written = written_slurs(xml)
+    if len(written) != len(score.parts):   # a staff split in two (a keyboard): music21's own slurs stand
+        return
+    for part, marks in zip(score.parts, written):
+        if not marks:
+            continue
+        measures = list(part.getElementsByClass('Measure'))
+        def note_at(i, q, voice, grace):
+            if i >= len(measures):
+                return None
+            here = [n for n in measures[i].recurse().notes
+                    if abs(float(n.getOffsetInHierarchy(measures[i])) - q) < 1e-6 and n.duration.isGrace == grace]
+            same = [n for n in here if (n.getContextByClass('Voice') is None and voice == '1')
+                    or (n.getContextByClass('Voice') is not None and str(n.getContextByClass('Voice').id) == voice)]
+            return (same or here or [None])[0]
+        ends = {}
+        for k, (i, q, voice, grace, sl) in enumerate(marks):
+            for kind, number in sl:
+                ends.setdefault(number, []).append(((i, q, grace is False, k), kind == 'start', (i, q, voice, grace)))
+        pairs = []
+        for e in ends.values():
+            open_ = None
+            for at, starts, where_ in sorted(e, key=lambda x: (x[0], x[1])):   # a stop before a start on one note
+                if starts:
+                    open_ = (at, where_)
+                elif open_ is not None and at[:3] > open_[0][:3]:   # later (a grace before its note)
+                    a, b = note_at(*open_[1]), note_at(*where_)
+                    if a is not None and b is not None and a is not b:
+                        pairs.append((a, b))
+                    open_ = None
+        for sl in list(part.recurse().getElementsByClass('Slur')):
+            part.remove(sl, recurse=True)
+        for a, b in pairs:
+            part.insert(0, m21spanner.Slur([a, b]))
+
+
+if XML.lstrip().startswith('<'):
+    repair_slurs(score, XML)
+# hairpins read from the file in time (a start with the next stop of its number), each anchored on its bar's first
+# note so the bar's copies under repeats find it: music21 hangs a hairpin on notes, so one inside a held note is
+# moved to the note's start and runs to the note's end
+WEDGES = None
+if XML.lstrip().startswith('<'):
+    _w = written_wedges(XML)
+    if len(_w) == len(score.parts):
+        WEDGES = {}
+        for part, marks in zip(score.parts, _w):
+            measures = list(part.getElementsByClass('Measure'))
+            def anchor(i):
+                n = next(iter(measures[i].recurse().notesAndRests), None) if i < len(measures) else None
+                return (n, float(n.getOffsetInHierarchy(measures[i]))) if n is not None else None
+            ends = {}
+            for i, q, kind, number in sorted(marks, key=lambda m: (m[0], m[1])):   # in time, then as the file has them
+                ends.setdefault(number, []).append((i, q, kind))
+            pins = []
+            for evs in ends.values():
+                open_ = None
+                for i, q, kind in evs:
+                    if kind == 'stop':
+                        if open_:
+                            pins.append((open_, (i, q))); open_ = None
+                    else:
+                        if open_:   # an unclosed hairpin ends where the next starts
+                            pins.append((open_, (i, q)))
+                        open_ = (i, q, kind)
+            WEDGES[id(part)] = [(anchor(a[0]), a[1], anchor(b[0]), b[1], a[2]) for a, b in pins]
 timeline = data.get('timeline')
+ORIGINAL = {}
 if not timeline:
+    _before = list(score.parts)
     score = score.expandRepeats()
+    ORIGINAL = {id(new): old for new, old in zip(score.parts, _before)}   # each part as played, to its part as written
 def marked_bpm():
     """The score's own tempo mark, in quarters a minute (what it says, else what it plays at)."""
     mark = next(iter(score.recurse().getElementsByClass(m21tempo.MetronomeMark)), None)
@@ -359,7 +442,12 @@ def spans(first, last):
 def marks_of(part):
     dyn = [[float(d.getOffsetInHierarchy(score)), d.value] for d in part.recurse().getElementsByClass(m21dynamics.Dynamic)]
     pins = []
-    for sp in part.recurse().getElementsByClass(m21dynamics.DynamicWedge):
+    if WEDGES is not None and id(ORIGINAL.get(id(part), part)) in WEDGES:
+        for a, qa, b, qb, kind in WEDGES[id(ORIGINAL.get(id(part), part))]:
+            if a is None or b is None: continue
+            for x, y in zip(copies_of(a[0]), copies_of(b[0])):
+                pins.append([x - a[1] + qa, max(x - a[1] + qa, y - b[1] + qb), kind])
+    for sp in ([] if WEDGES is not None else part.recurse().getElementsByClass(m21dynamics.DynamicWedge)):
         first, last = sp.getFirst(), sp.getLast()
         if first is None or last is None: continue
         for a, b in spans(first, last):
@@ -382,6 +470,17 @@ def slowings(total_q):
     return out
 WRITTEN = {KEYS[id(p)]: performed(written_events(p)) for p in score.parts if is_keyboard(p)}
 STRINGS = {KEYS[id(p)]: performed(written_events(p)) for p in score.parts if string_of(p)}
+def notations_of(part):
+    """A string part's notes marked to be played a particular way: [onset, length, 'tremolo' | 'harmonic'] (a
+    tremolo's strokes; a harmonic, its circle, sounding as written)."""
+    out = []
+    for n in part.flatten().stripTies().notes:
+        if any(e.classes[0] == 'Tremolo' for e in n.expressions):
+            out.append([float(n.offset), float(n.quarterLength), 'tremolo'])
+        elif any(isinstance(a, m21articulations.Harmonic) for a in n.articulations):
+            out.append([float(n.offset), float(n.quarterLength), 'harmonic'])
+    return out
+NOTATIONS = {KEYS[id(p)]: ([] if timeline else notations_of(p)) for p in score.parts if string_of(p)}
 STRING_KIND = {KEYS[id(p)]: string_of(p) for p in score.parts if string_of(p)}
 def slurs_of(part):
     """A part's slurs, [first note's onset, last note's onset] in quarters: the bow strokes it writes."""
@@ -654,7 +753,7 @@ json.dump({'title': TITLE, 'composer': COMPOSER, 'bpm': BPM, 'lang': LANG, 'timi
            'sung': SUNG, 'events': EVENTS, 'written': {n: [[o, b, m, d, a or ''] for o, b, m, d, a, *_ in evs if m is not None] for n, evs in WRITTEN.items()}, 'marks': MARKS,
            'pedal': PEDAL, 'figures': FIGURES, 'fermatas_q': FERMATA_Q, 'continuo': CONTINUO,
            'strings': {n: {'instrument': STRING_KIND[n], 'notes': [[o, b, m, d, a or ''] for o, b, m, d, a, *_ in evs if m is not None],
-                           'slurs': SLURS[n]}
+                           'slurs': SLURS[n], 'notations': NOTATIONS[n]}
                        for n, evs in STRINGS.items()},
            'parts': result},
           open(out, 'w'), ensure_ascii=False, indent=1)

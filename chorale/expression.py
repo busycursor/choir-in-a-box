@@ -18,6 +18,9 @@ DOLCE = 0.05         # dolce sits this much under its dynamic
 GRID = 0.125         # quarters between the curve's points
 NEAR = 1.0           # quarters: a dynamic this close to a swell's end is where it leads
 UNMARKED = 'mf'
+ACCENTS = {'sf': 0.25, 'sfz': 0.3, 'fz': 0.25, 'rfz': 0.2, 'fp': 0.3}   # a sforzando is its note's accent over the dynamic in
+                     # force, not a new one (any orchestration treatise): this much louder, on that note
+ACCENT_Q = 0.5       # quarters the accent lasts from its note's start
 
 
 def _merged(marks: dict, parts: list[str]) -> dict:
@@ -35,7 +38,9 @@ class Shape:
     def __init__(self, marks: dict, parts: list[str], total_q: float):
         m = _merged(marks, parts)
         self.q = np.arange(0, total_q + GRID, GRID)
-        dyn = [(q, LEVEL[v]) for q, v in m['dynamics'] if v in LEVEL]
+        dyn = [(q, LEVEL[v]) for q, v in m['dynamics'] if v in LEVEL and (v not in ACCENTS or v == 'fp')]   # fp: the
+        # accent, then p held
+        self.accents = [(q, ACCENTS[v]) for q, v in m['dynamics'] if v in ACCENTS]
         subito = [q for q, w in m['words'] if 'subito' in w]
         is_subito = lambda q: any(abs(q - s) <= NEAR for s in subito)
         level = np.full(len(self.q), LEVEL[UNMARKED] if not dyn or dyn[0][0] > 0 else dyn[0][1])
@@ -43,7 +48,8 @@ class Shape:
             level[self.q >= q - 1e-6] = v
         swells = [(a, b, kind) for a, b, kind in m['hairpins']]
         for q, w in m['words']:
-            kind = 'cresc' if w.startswith('cresc') else 'dim' if w.startswith(('dim', 'decresc')) else None
+            kind = 'dim' if ('dim' in w or 'decresc' in w) else 'cresc' if 'cresc' in w else None   # poco a poco
+            # cresc., sempre dim.
             if kind:
                 nxt = next((d for d, _ in dyn if d > q + 1e-6), total_q)
                 swells.append((q, nxt, kind))
@@ -73,6 +79,10 @@ class Shape:
 
     def level(self, q: float) -> float:
         return float(np.interp(q, self.q, self.level_at))
+
+    def accent(self, q: float) -> float:
+        """How much louder a sforzando makes the note at q (0 where none is written)."""
+        return max([v for a, v in self.accents if a - 1e-6 <= q < a + ACCENT_Q], default=0.0)
 
     def marcato(self, q: float) -> bool:
         return any(a <= q < b for a, b in self.tune)

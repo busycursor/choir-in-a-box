@@ -57,12 +57,15 @@ def neural(played: list, kind: str, seed: int) -> 'np.ndarray':
     from scipy.signal import resample_poly
     from chorale import sampler
     from chorale.string_net import features as F, render as R
-    voices = []
-    for v in sorted({p.voice for p in played}):   # each line of a stop played on its own, then summed
-        f0, loud, onset, labels = R.curves_of_played(played, kind, voice=v)
-        voices.append(R.play_sounding(R.RUN, f0, loud, onset, labels, seed=seed + 101 * v))
-    n = max(len(y) for y in voices)
-    y = sum(np.pad(y, (0, n - len(y))) for y in voices)
+    if R.strings_of(R.RUN) == 4:   # the instrument: four strings under one bow, every note at once
+        y = R.play_instrument(R.RUN, played, kind, seed=seed)
+    else:
+        voices = []
+        for v in sorted({p.voice for p in played}):   # a one-line model: each line of a stop on its own, summed
+            f0, loud, onset, labels = R.curves_of_played(played, kind, voice=v)
+            voices.append(R.play_sounding(R.RUN, f0, loud, onset, labels, seed=seed + 101 * v))
+        n = max(len(y) for y in voices)
+        y = sum(np.pad(y, (0, n - len(y))) for y in voices)
     y = resample_poly(y, sampler.SR, F.SR)
     return np.stack([y, y], axis=1)
 
