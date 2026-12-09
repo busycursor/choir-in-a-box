@@ -23,14 +23,14 @@ Job = tuple[str, int, list, str, int]
 
 
 class StringRenderer(Protocol):
-    own_levels: bool    # its instruments make their own differences in loudness (string_player.perform's own_levels)
+    own_levels: bool    # it makes the loudness differences of strings and bowing itself (string_player.perform's own_levels)
 
     def plays(self, kind: str) -> bool:
         """Whether it plays this kind of instrument ('violin', 'viola', 'cello', 'bass')."""
 
     def prepare(self, jobs: list[Job]) -> dict[tuple[str, int], str]:
         """Readies every job to be played, and gives for each what its sound depends on besides its notes (its
-        code, its data, anything it learnt): a part is played again only when that or its notes change."""
+        code, its data, any state it keeps): a part is played again only when that or its notes change."""
 
     def render(self, jobs: list[Job], seed: int) -> dict[tuple[str, int], 'np.ndarray']:
         """Every job's sound, stereo at the mix's rate (sampler.SR), as the instrument gives it (not normalised)."""

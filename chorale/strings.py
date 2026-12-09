@@ -191,7 +191,7 @@ def render(parts: dict, players: int = 1, seed: int = 0, skill: str | float = 1.
         else:
             each = playing[key]
             if on_plugin(kind):
-                # each part of a kind, and each player of a part, on an instrument of their own
+                # each player of the part as the renderer gave them
                 sounds = [from_plugin[key, n] for n, p in enumerate(each) if p]
             elif renderer == 'neural':
                 sounds = [neural(p, kind, seed + 7 * i + n) for n, p in enumerate(each) if p]

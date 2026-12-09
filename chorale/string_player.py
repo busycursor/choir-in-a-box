@@ -637,7 +637,7 @@ def perform(parts: dict, key: str, player: int, players: int, skill: float, seed
     """How player `player` (0, 1, ...) of a section of `players` plays string part `key` (parts['strings']).
     `others`: the other parts already played (each its first player's notes), which this part's first player hears
     beside the beat: where they are audibly off it together (heard_late), that is where the beat is heard to be.
-    `own_levels`: heard through instruments whose bow and strings make their own differences in loudness (each
+    `own_levels`: heard through a renderer that makes these differences in loudness itself (each
     string's, the bow's speed and place on it): the loudness asked of each note is then what the score and the
     phrasing ask, without them; for sampled strings they are added here."""
     import zlib
