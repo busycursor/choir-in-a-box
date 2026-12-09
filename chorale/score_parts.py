@@ -3,9 +3,9 @@
 Takes a MusicXML file (plain or compressed), or a page's data file that
 carries MusicXML (JSON with a "musicxml" field, and perhaps a playback
 "timeline" of bars). Follows repeats and endings (the timeline if there is one,
-else music21's expansion), takes the text part's lyrics line by pass, and
-lays them onto every sung part by timing (a cast, several parts with no
---text and no soprano, each sings its own part's words): a held note is re-sung on each new
+else music21's expansion). Each sung part sings the words the score gives it; a
+part written without words takes the text part's lyrics, line by pass, laid on
+it by timing: a held note is re-sung on each new
 syllable, notes between syllables carry the syllable on (a melisma), and a
 note with no text before it rests. Chord symbols are skipped.
 
@@ -47,6 +47,7 @@ args = [a for a in sys.argv[1:] if not a.startswith('--')]
 opt = {a[2:].split('=')[0]: a.split('=', 1)[1] for a in sys.argv[1:] if a.startswith('--') and '=' in a}
 flags = {a[2:] for a in sys.argv[1:] if a.startswith('--') and '=' not in a}
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the project, for chorale.*
 from timing import TempoMap
 from written_marks import written_slurs, written_wedges
 src, out = args[0], args[1]
@@ -229,7 +230,8 @@ elif 'Soprano' in names:
     SUNG = [n for n in ['Soprano', 'Alto', 'Tenor', 'Bass'] if n in names]
 else:
     SUNG = [p.partName for p in score.parts if has_lyrics(p)]
-TEXT = opt.get('text') or (SUNG[0] if 'Soprano' not in SUNG else 'Soprano')
+# (a score nobody sings, an instrumental piece, has no text part: its instruments are played, and nothing sung)
+TEXT = opt.get('text') or ((SUNG[0] if 'Soprano' not in SUNG else 'Soprano') if SUNG else None)
 
 def score_events(part):
     out = []
@@ -672,21 +674,32 @@ def first_word(evs):
 entries = [first_word(parts[p]) for p in SUNG]
 OWN = 'text' not in opt and len(SUNG) > 1 and (
     'Soprano' not in SUNG or (all(e is not None for e in entries) and max(entries) - min(entries) > 1.0))
-words, word_at, syl_at, line_ends, onsets = lyric_of(parts[TEXT])
-breaths = sorted({off + beats for off, beats, midi, *_, ferm in parts[TEXT] if ferm})
+if TEXT is None:
+    words, word_at, syl_at, line_ends, onsets, breaths = [], {}, {}, set(), [], []
+else:
+    words, word_at, syl_at, line_ends, onsets = lyric_of(parts[TEXT])
+    breaths = sorted({off + beats for off, beats, midi, *_, ferm in parts[TEXT] if ferm})
 sec = 60 / BPM
 ts = score.parts[0].flatten().getElementsByClass('TimeSignature').first()
 bar_q = ts.barDuration.quarterLength if ts else 4.0
-total_q = max((off + beats for evs in [*parts.values(), *WRITTEN.values()] for off, beats, *_ in evs), default=0.0)   # an accompaniment can outlast the voices
+played_too = [] if SUNG else list(INSTRUMENTS.values())     # with nobody singing, the piece is as long as its instruments play
+total_q = max((off + beats for evs in [*parts.values(), *WRITTEN.values(), *played_too] for off, beats, *_ in evs), default=0.0)   # an accompaniment can outlast the voices
 # The intro's bars start at the first bar line on or after the first sung note
-first_sung = min((off for evs in parts.values() for off, _, midi, *_ in evs if midi is not None), default=0.0)
+first_sung = min((off for evs in [*parts.values(), *played_too] for off, _, midi, *_ in evs if midi is not None), default=0.0)
 bar_lines = sorted({float(m.offset) for m in score.parts[0].getElementsByClass('Measure')} | {total_q})
 entry_q = next(b for b in bar_lines if b >= first_sung - 1e-6)
-fermatas = sorted({(off, off + beats) for off, beats, midi, *_, ferm in parts[TEXT] if ferm and midi is not None})
+fermatas = sorted({(off, off + beats) for off, beats, midi, *_, ferm in (parts[TEXT] if TEXT else []) if ferm and midi is not None})
 interpret = fermatas and not ({'literal', 'rubato'} & flags)
+# A piece that players alone play ends with a slowing into its last note if it writes none: from a bar before the
+# last note begins to the end, as a written rall. slows (players take that without being told; the notes stay as
+# written). Not where the score's own slowing already reaches the end.
+_slow = [] if 'literal' in flags else slowings(total_q)
+if not SUNG and played_too and not any(end >= total_q - 1e-6 for _, end, _ in _slow):
+    _last = max(off for evs in played_too for off, _, midi, *_ in evs if midi is not None)
+    _slow = _slow + [(max(_last - bar_q, 0.0), total_q, SLOW_WORDS['rall'])]
 tm = TempoMap(BPM, bar_q, total_q, int(opt.get('intro', 0)), 'rubato' in flags,
               {b: BREATH * sec for b in breaths}, entry_q, 'swing' in flags, fermatas if interpret else None,
-              [] if 'literal' in flags else slowings(total_q))
+              _slow)
 # The phrases, in seconds: each runs from its first note (after the breath
 # that ends the one before) to the end of its fermata
 phrase_ends = [b for _, b in fermatas] or [total_q]
@@ -697,8 +710,11 @@ for b in phrase_ends:
     begin = b
 
 result, line_starts = {}, {}
+text_lyric = (words, word_at, syl_at, line_ends, onsets)
 for pname, evs in parts.items():
-    if OWN: words, word_at, syl_at, line_ends, onsets = lyric_of(evs)
+    # each part sings the words the score gives it; a part written without words sings the text part's
+    own = OWN or any(midi is not None and text for _, _, midi, text, *_ in evs)
+    words, word_at, syl_at, line_ends, onsets = lyric_of(evs) if own else text_lyric
     notes, pending, last = [], list(breaths), None  # last: (word id, syllable) being sung
     wid = {}  # row -> word id
     if tm.intro_s: notes.append([None, tm.intro_s, None, None, 1, None, None])  # the accompaniment's intro
@@ -749,11 +765,53 @@ for pname, evs in parts.items():
         notes.insert(i + 1, [None, take, '<breath>', None, 1, None, None])
     result[pname] = notes
     line_starts[pname] = [k for k, row in enumerate(notes) if any(row is r for r in starts)]
-json.dump({'title': TITLE, 'composer': COMPOSER, 'bpm': BPM, 'lang': LANG, 'timing': tm.to_json(), 'phrases': phrases, 'line_starts': line_starts,
+# an upbeat: the length of a first bar shorter than the others (the bars' halves and beats are counted from its end)
+PICKUP_Q = bar_lines[1] - bar_lines[0] if len(bar_lines) > 2 and bar_lines[1] - bar_lines[0] < bar_q - 1e-6 else 0.0
+# a dynamic most of the string parts take together reaches the parts that play with them unmarked (tutti.py): added to
+# their marks, and to the dynamic each of their notes carries
+if MARKS and len(STRINGS) > 1:
+    from chorale import tutti
+    _first = tutti.opening({n: MARKS[n]['dynamics'] for n in STRINGS if n in MARKS})
+    if _first:                      # an unmarked opening, at the loud dynamic the parts return to
+        for _n in STRINGS:
+            if _n in MARKS and not (MARKS[_n]['dynamics'] and MARKS[_n]['dynamics'][0][0] < 1e-6):
+                MARKS[_n]['dynamics'] = [[0.0, _first]] + MARKS[_n]['dynamics']
+    _added = tutti.follow({n: MARKS[n]['dynamics'] for n in STRINGS if n in MARKS},
+                          {n: [e[0] for e in evs if e[2] is not None] for n, evs in STRINGS.items()}, bar_q)
+    for _n in STRINGS:
+        if _n not in MARKS: continue
+        MARKS[_n]['dynamics'] = sorted(MARKS[_n]['dynamics'] + _added.get(_n, []))
+        _now = MARKS[_n]['dynamics']
+        STRINGS[_n] = [(e[0], e[1], e[2], next((v for o, v in reversed(_now) if o <= e[0] + 1e-6), e[3]), *e[4:]) if e[2] is not None else e
+                       for e in STRINGS[_n]]
+# where each string part accompanies, so that it plays under whoever has the line (tutti.under). Off: it guesses who
+# has the line from who has the most notes, which in real music is often the accompaniment, and it lowered parts for a
+# third to over half of a movement on that guess. The score's own dynamics say who is under.
+PLAYS_UNDER = False
+UNDER = {}
+if PLAYS_UNDER and len(STRINGS) > 1:
+    from chorale import tutti as _tutti
+    UNDER = _tutti.under({n: [e[0] for e in evs if e[2] is not None] for n, evs in STRINGS.items()}, bar_q)
+# a trill written as its long note and termination is played as a trill (trills.py)
+if STRINGS and not timeline:
+    from chorale import trills
+    for _n in STRINGS:
+        STRINGS[_n], SLURS[_n] = trills.played(STRINGS[_n], SLURS[_n], BPM)
+# A piece's last note, held into the rest after it, up to a beat: players let the end sound rather than stop it on
+# the written value (the Preludio's closing quaver: Telmányi holds it about 1.0 s, Colbentson about 0.45 s, against
+# 0.25 s written)
+LAST_HELD_Q = 1.0
+if 'literal' not in flags:
+    for _n, _evs in STRINGS.items():
+        _k = max((i for i, e in enumerate(_evs) if e[2] is not None), default=None)
+        if _k is not None:
+            _e = _evs[_k]
+            _evs[_k] = (_e[0], max(_e[1], min(_e[1] + LAST_HELD_Q, total_q - _e[0])), *_e[2:])
+json.dump({'title': TITLE, 'composer': COMPOSER, 'bpm': BPM, 'lang': LANG, 'timing': tm.to_json(), 'pickup_q': PICKUP_Q, 'phrases': phrases, 'line_starts': line_starts,
            'sung': SUNG, 'events': EVENTS, 'written': {n: [[o, b, m, d, a or ''] for o, b, m, d, a, *_ in evs if m is not None] for n, evs in WRITTEN.items()}, 'marks': MARKS,
            'pedal': PEDAL, 'figures': FIGURES, 'fermatas_q': FERMATA_Q, 'continuo': CONTINUO,
            'strings': {n: {'instrument': STRING_KIND[n], 'notes': [[o, b, m, d, a or ''] for o, b, m, d, a, *_ in evs if m is not None],
-                           'slurs': SLURS[n], 'notations': NOTATIONS[n]}
+                           'slurs': SLURS[n], 'notations': NOTATIONS[n], 'under': UNDER.get(n, [])}
                        for n, evs in STRINGS.items()},
            'parts': result},
           open(out, 'w'), ensure_ascii=False, indent=1)

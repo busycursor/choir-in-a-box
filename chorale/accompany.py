@@ -170,7 +170,9 @@ def harpsichord_figuration(chords, voicings, at, rng, scale, skill: float = 1.0)
             strike(a, b, notes, 0.75, ROLL)
             if rng.random() < chance(ACCIACCATURA, skill):   # a dissonance a step below the middle note, crushed in and let go
                 crush = notes[len(notes) // 2] - 1
-                if crush % 12 not in ch.pcs:
+                # (in a chord of three notes or more: crushed against one note or a bare octave it isn't a chord's
+                # colour, only a wrong note)
+                if crush % 12 not in ch.pcs and len(notes) >= 3:
                     out.append(Note(a + 0.004, a + 0.06, crush, 0.55, 'rh'))
         if nxt is not None and q >= 1 and rng.random() < chance(PASSING, skill):   # fill a third in the top voice with a passing note
             nxt_top = max(voicings[i + 1])
@@ -479,6 +481,10 @@ def notes_for(parts: dict, instrument: str, style: str | None = None, seed: int 
     style = style or ('written' if parts.get('written') else STYLE[instrument])   # a score's own part comes first
     if style == 'written':
         return written(parts, instrument, seed)
+    if style == 'bass':       # the continuo's bass line alone, as written: no right hand, nothing realized
+        line = parts.get('continuo') if parts.get('continuo') in parts['events'] else list(parts['events'])[-1]
+        voice = 'pedal' if instrument == 'organ' else 'lh'
+        return [Note(n.start, n.end, n.midi, 0.7, voice) for n in score_notes(parts, line)]
     if instrument == 'organ' and style == 'continuo':
         return organ_notes(parts, seed, score_key, skill)
     if instrument == 'organ':   # doubling on the organ: manual for the upper parts, pedal for the bass
@@ -498,10 +504,11 @@ PLACE = {'organ': ((0.0, 0.9), -10.0, 3.0), 'harpsichord': ((0.3, 0.35), -7.0, 0
 
 def render(parts: dict, instrument: str, style: str | None = None, registration: str | None = None,
            seed: int = 0, score_key: str | None = None, skill: float = 1.0, events: list[dict] | None = None,
-           organ_style: str | None = None):
+           organ_style: str | None = None, level_db: float = 0.0):
     """The accompaniment's sound and where it goes: (stereo, room.Seat, dB under the choir, dB more into the room).
     skill (skill.py): 0.6 a competent player; higher ornaments more, lower makes mistakes, and very low breaks down.
-    events (ensemble.py): how it plays with the choir when one of them falls apart."""
+    events (ensemble.py): how it plays with the choir when one of them falls apart. level_db: louder (or, negative,
+    quieter) than where the instrument usually sits."""
     from chorale import organ, room, sampler, skill as playing, console, registration as stops
     style = style or ('written' if parts.get('written') else STYLE[instrument])
     notes = notes_for(parts, instrument, style, seed, score_key, skill)
@@ -523,4 +530,4 @@ def render(parts: dict, instrument: str, style: str | None = None, registration:
     else:
         sound = sampler.play(notes, instrument, seed)
     (pan, distance), under, fills = PLACE[instrument]
-    return sound, room.Seat(pan, distance), under, fills
+    return sound, room.Seat(pan, distance), under + level_db, fills

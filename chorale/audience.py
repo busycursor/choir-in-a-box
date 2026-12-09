@@ -61,6 +61,11 @@ KINDS = {
     'applause': ('Polite applause from about 150 people, starting gently, sustained, then thinning out to a few last '
                  'scattered claps that stop on their own, distant, in a large reverberant stone church, '
                  'no cheering, no whistles, no voices, no music', 15.0, 4),
+    # a theatre's (room.ROOMS['theatre']): a smaller, drier house, warmer for a soloist
+    'applause_theatre': ('Warm, enthusiastic applause from about 200 people in a small theatre with upholstered seats, '
+                         'breaking out together the moment a solo violin piece ends, full and sustained, then thinning '
+                         'to a few last claps that stop on their own, close and dry, a short warm room, '
+                         'no cheering, no whistles, no voices, no music', 15.0, 4),
     # after a poor performance (reaction(): no boos)
     'applause_scattered': ('Sparse, thin clapping from about eight people spread far apart across a large hall, each person '
                            'clapping at their own slow tempo, out of time with each other, every clap separate and distinct, '
@@ -203,7 +208,7 @@ REACT_S = 0.6        # seconds before anyone reacts to the first note
 # default liveliness; everything far under the music
 LEVEL = {'walk_on': -50, 'risers': -50, 'folders': -50, 'settle': -48,
          'cough': -47, 'rustle': -52, 'pew': -53, 'false_start': -40,
-         'applause': -28, 'applause_hesitant': -28, 'applause_finale': -27,
+         'applause': -28, 'applause_hesitant': -28, 'applause_finale': -27, 'applause_theatre': -27,
          'applause_scattered': -33, 'applause_bewildered': -36, 'applause_one': -38, 'bravo': -32,
          'baton': -60, 'score_page': -58, 'stand': -61,
          'fussing': -49, 'crying': -45, 'phone': -43}
@@ -341,8 +346,31 @@ GOOD, FAIR, POOR = 0.6, 0.3, 0.1
 BRAVO_BELOW, BRAVO_CHANCE = 0.2, 0.25
 
 
+HUSH_S = 2.0       # players alone: the silence after the last note has died, before anyone claps
+DIED_DB = -40      # ...died: this far under the music's level at its end
+
+
+def died_away(music: np.ndarray, end: float) -> float:
+    """Seconds into music at which it has died away after its written end (end, seconds): the last moment it is
+    still within DIED_DB of its level over the second before the end."""
+    x = music if music.ndim == 1 else music.mean(axis=1)
+    hop = int(0.05 * SR)
+    a = max(0, int((end - 1.0) * SR))
+    ref = np.sqrt(np.mean(x[a:int(end * SR)] ** 2)) if int(end * SR) > a else 0.0
+    if ref <= 0:
+        return end
+    last = end
+    for i in range(int(end * SR), len(x) - hop, hop):
+        if np.sqrt(np.mean(x[i:i + hop] ** 2)) > ref * 10 ** (DIED_DB / 20):
+            last = (i + hop) / SR
+    return last
+
+
 def reaction(quality: float, fell_apart: bool, asked: str, rng) -> list[tuple[str, float, float | None, float]]:
-    """What the audience does at the end: [(kind, seconds after the music ends, longest it lasts or None, dB)]."""
+    """What the audience does at the end: [(kind, seconds after the music ends, longest it lasts or None, dB)].
+    asked 'none': nothing (a movement that isn't the end of its piece; a service): the audience is there, and quiet."""
+    if asked == 'none':
+        return []
     if quality >= GOOD and not fell_apart:
         return [(asked, 0.0, None, 0.0)]
     if quality >= FAIR and not fell_apart:                                    # polite, shorter, a little quieter
@@ -365,7 +393,7 @@ STAND_IN = {'applause_scattered': (4.0, -5.0), 'applause_bewildered': (3.0, -8.0
 def live(music: np.ndarray, phrases: list[list[float]], offset: float, chosen: dict[str, list[Path]], seed: int = 0,
          liveliness: float = LIVELY, applause_kind: str = 'applause', room_name: str = 'church',
          intro: Path | None = None, events: list | None = None, crowd: float = 1.0, quality: float = 1.0,
-         fell_apart: bool = False) -> np.ndarray:
+         fell_apart: bool = False, choir: bool = True, before: float | None = None) -> np.ndarray:
     """The church mix (music at -20 LUFS, its score's 0 at offset seconds) heard
     live at a liveliness from 0 (nobody: the room's air alone) to 1 (a badly
     behaved audience): the stage settling as they're about to begin, carrying
@@ -378,7 +406,9 @@ def live(music: np.ndarray, phrases: list[list[float]], offset: float, chosen: d
     first note. crowd scales how many people there are (1 the size the levels
     were set at): more small sounds, a slightly louder hall, fuller applause.
     events, if given, collects (seconds, kind) of each sound placed. quality
-    (0..1) and fell_apart set how they answer it at the end (reaction())."""
+    (0..1) and fell_apart set how they answer it at the end (reaction()). choir False: nobody sings (players
+    alone), so no choir steps onto risers or opens folders. before: how many seconds of the hall are heard before
+    the first note (PRE unless given)."""
     from scipy.signal import butter, sosfilt
     from chorale import room
     ir = room.impulse(room.ROOMS[room_name])
@@ -402,10 +432,13 @@ def live(music: np.ndarray, phrases: list[list[float]], offset: float, chosen: d
         k = min(len(x), int(secs * SR)); x[-k:] *= np.linspace(1, 0, k)[:, None]; return x
 
     speech = conductor_line(intro, ir, seed) if intro is not None else None
-    pre = PRE if speech is None else INTRO_IN + len(speech) / SR + INTRO_HUSH + PAGE_AFTER + BATON_BEFORE + 0.6
+    pre = (PRE if before is None else float(before)) if speech is None else INTRO_IN + len(speech) / SR + INTRO_HUSH + PAGE_AFTER + BATON_BEFORE + 0.6
     start = pre + offset + (phrases[0][0] if phrases else 0.0)        # the first note
     last_end = pre + offset + (phrases[-1][1] if phrases else len(music) / SR)
     clap_at = last_end + 1.0                      # while the last chord is dying away
+    if not choir:
+        # players alone: the last note dies away in the room, the silence hangs, and then they clap
+        clap_at = max(clap_at, pre + died_away(music, last_end - pre) + HUSH_S)
     answer = reaction(quality, fell_apart, applause_kind, rng) if l > 0 else []
     pieces = []
     for kind, after, longest, db in answer:
@@ -438,10 +471,11 @@ def live(music: np.ndarray, phrases: list[list[float]], offset: float, chosen: d
         # The stage: the choir getting into place, done before they sing
         busy = start - (pre - ACTIVE)
         stage = np.zeros((int(start * SR), 2))
-        for kind, at in (('risers', 0.0), ('folders', 0.4)):
+        for kind, at in ((('risers', 0.0), ('folders', 0.4)) if choir else ()):   # (a choir's own sounds)
             x = pick(kind, up)
             if x is not None:
-                x = end_fade(x[:max(1, int((busy - at) * SR))], 0.5)
+                # (done by the time the stage stops, and by the first note however short the time before it)
+                x = end_fade(x[:max(1, min(int((busy - at) * SR), len(stage) - int(at * SR)))], 0.5)
                 stage[int(at * SR):int(at * SR) + len(x)] += x
         # The audience: settling, and shifting about, as restless as they are at each moment
         hall = np.zeros((int((start + BED_INTO) * SR), 2))

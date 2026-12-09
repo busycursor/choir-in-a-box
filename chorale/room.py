@@ -51,9 +51,15 @@ ROOMS = {
     'church':       Room(decay=2.4, highpass=120, lowpass=5500, pre_ms=30, early='30|52|80:0.22|0.16|0.11', wet_db=-9),
     'large_church': Room(decay=3.2, highpass=100, lowpass=5000, pre_ms=42, early='42|74|110:0.2|0.15|0.1', wet_db=-7),
     'larger_church': Room(decay=3.8, highpass=90, lowpass=4800, pre_ms=52, early='52|90|134:0.2|0.15|0.1', wet_db=-6),
+    # A small proscenium theatre: a house of about 220 upholstered seats, mostly full, some 12 m wide and 13 m deep, a
+    # stage with drapes behind the player; about 2,500 m3. The listener
+    # midway back in the house, the side walls and ceiling near: early reflections soon, and a tail that still
+    # carries a solo line (a theatre's hall sound for music, more than speech wants).
+    'theatre':      Room(decay=1.6, highpass=120, lowpass=6500, pre_ms=15, early='15|26|40:0.22|0.16|0.11', wet_db=-10.5),
 }
 # A venue: a room and how many people fill it (1 the size the audience levels were set at)
-VENUES = {'small_church': ('small_church', 0.6), 'church': ('church', 1.0), 'large_church': ('large_church', 1.0), 'larger_church': ('larger_church', 1.4)}
+VENUES = {'small_church': ('small_church', 0.6), 'church': ('church', 1.0), 'large_church': ('large_church', 1.0), 'larger_church': ('larger_church', 1.4),
+          'theatre': ('theatre', 0.6)}
 
 BALANCE = {'Soprano': 0.0, 'Alto': -2.5, 'Tenor': -3.0, 'Bass': -1.0}  # dB, after every part is level-matched
 SWELL = (-1.5, 1.0, -2.5)   # dB at a phrase's start, its swell (PEAK_AT through it), its cadence

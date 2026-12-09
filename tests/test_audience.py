@@ -223,3 +223,36 @@ def test_the_applause_follows_how_it_went():
     bravos = sum('bravo' in kinds(q, q < 0.02, s) for q in (0.0, 0.05, 0.15) for s in range(200)) / 600
     assert 0.18 < bravos < 0.32                                              # now and then, below 0.2
     assert kinds(0.9, True, 0)[0] != 'applause'                              # a good choir that fell apart still fell apart
+
+
+def test_with_no_choir_nobody_steps_onto_risers_or_opens_a_folder(tmp_path, monkeypatch):
+    picked = []
+    real = audience._load
+    monkeypatch.setattr(audience, '_load', lambda f: picked.append(f.stem) or real(f))
+    sung = audience.live(music(), PHRASES, 0.5, sounds(tmp_path), seed=4)
+    assert [n for n in picked if n.startswith(('risers', 'folders'))]
+    picked.clear()
+    played = audience.live(music(), PHRASES, 0.5, sounds(tmp_path), seed=4, choir=False)
+    assert not [n for n in picked if n.startswith(('risers', 'folders'))]
+    # as long a time before the first note either way; players alone are clapped later, once the music has died away
+    # (here a tone that never fades: as soon as it ends) and a silence has hung
+    assert len(played) >= len(sung)
+
+
+def test_the_time_before_the_first_note_is_as_asked(tmp_path):
+    usual = audience.live(music(), PHRASES, 0.5, sounds(tmp_path), seed=4)
+    short = audience.live(music(), PHRASES, 0.5, sounds(tmp_path), seed=4, before=2.0)
+    assert len(usual) - len(short) == int((audience.PRE - 2.0) * SR)
+
+
+def test_players_alone_are_clapped_after_the_last_note_dies_and_a_silence(tmp_path):
+    """No choir: the hall waits until the last note has died away in the room, then HUSH_S of silence, then claps."""
+    m = music()
+    t = np.arange(len(m)) / SR
+    m = m * np.clip((19.5 - t) / 0.5, 0, 1)[:, None]          # the last note fades out by 19.5 s, after its written end
+    events = []
+    audience.live(m, PHRASES, 0.5, sounds(tmp_path), seed=4, choir=False, events=events)
+    clap = min(at for at, kind in events if kind.startswith('applause'))
+    died = audience.PRE + audience.died_away(m, 19.0 + 0.5)          # (music's own seconds: its score's 0 at 0.5)
+    assert 19.4 < died - audience.PRE < 19.6
+    assert abs(clap - (died + audience.HUSH_S)) < 0.06

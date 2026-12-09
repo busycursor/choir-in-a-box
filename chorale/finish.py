@@ -109,17 +109,20 @@ def finish(render_dir: Path, venue: str = 'large_church', liveliness: float | No
            conductor_line: str | None = None, seed: int = 0, accompaniment: str | None = None,
            accompaniment_style: str | None = None, registration: str | None = None, skill: float = 1.0,
            organ_style: str | None = None, string_players: int = 1, string_skill: str | float = 1.0,
-           string_renderer: str = 'guide') -> Path:
+           string_renderer: str = 'guide', before: float | None = None, accompaniment_db: float = 0.0) -> Path:
     """Mix a render in its venue (with an accompaniment, and live at
     `liveliness`, if asked) and write the MP3; returns its path. skill is the
     accompanist's (the choir's was sung in: choir_skill.py); it plays to the
     plan the render was sung to (ensemble.py), or, chosen afterwards, reacts
     to what the choir sang. The score's string parts are played by string players (strings.py), string_players
     to a part, at string_skill (strings.skills: one number, or one part by name: "0.9,Viola=0.2"), heard through
-    string_renderer: the guide strings (sampled) or the trained neural renderer."""
+    string_renderer: the guide strings (sampled), the trained neural renderer, or a plugin's (plugins.py). before: seconds of the hall before
+    the first note, live (audience.PRE unless given)."""
     render = json.loads((render_dir / 'render.json').read_text())
     parts = json.loads((render_dir / 'parts.json').read_text())
     name, crowd = room.VENUES[venue]
+    if name == 'theatre' and applause in ('applause', 'applause_finale'):
+        applause = 'applause_theatre'     # the house's own applause, not a church's
     beat = 60 / parts['bpm']
     at = lead_in(parts)
     planned = json.loads((render_dir / 'plan.json').read_text()) if (render_dir / 'plan.json').exists() else None
@@ -137,10 +140,11 @@ def finish(render_dir: Path, venue: str = 'large_church', liveliness: float | No
         if str(render.get('score', '')).endswith('.json'):
             key = json.loads(score_of(render).read_text()).get('key')
         extras.append(played(render_dir, accompany.render, parts, accompaniment, accompaniment_style, registration, seed, key, skill,
-                             together['accompanist'], organ_style))
+                             together['accompanist'], organ_style, accompaniment_db))
     if parts.get('strings'):
         from chorale import strings
-        extras += strings.render(parts, string_players, seed, string_skill, string_renderer, keep=render_dir)
+        extras += strings.render(parts, string_players, seed, string_skill, string_renderer, keep=render_dir, plan=together,
+                                 accompanying=bool(parts.get('parts')))
     for line in together['log']:
         print(f'  together: {line}')
     from chorale import expression
@@ -159,7 +163,8 @@ def finish(render_dir: Path, venue: str = 'large_church', liveliness: float | No
         quality = sung if playing is None else min(sung, (sung + playing) / 2)   # how it went: the choir most of all
         out = audience.live(music, heard_phrases(music, parts.get('phrases') or [], together, at), at, audience.picks(), seed=seed,
                             liveliness=liveliness, applause_kind=applause, room_name=name, intro=intro, crowd=crowd,
-                            quality=quality, fell_apart=any(c.get('final') for c in together.get('choir', [])))
+                            quality=quality, fell_apart=any(c.get('final') for c in together.get('choir', [])),
+                            choir=bool(render.get('voices')), before=before)
     work, title, composer = title_of(render, parts)
     choir = render.get('choir', 'full') + (' guide' if render.get('guide') else '')
     played_with = ', '.join(x for x in [accompaniment, 'strings' if parts.get('strings') else None] if x) or None

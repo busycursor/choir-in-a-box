@@ -52,6 +52,65 @@ def test_stop_ends_everyone_together_on_a_held_chord(score, tmp_path):
     assert len(ends) == 1                              # all four parts end at the same moment
 
 
+def test_a_voice_coming_in_after_another_sings_its_own_words(tmp_path):
+    """The Ave verum's "in cruce": the alto comes in two beats after the soprano, with its own words. It sings them
+    as written, not a rest until the soprano's next syllable."""
+    from music21 import meter, note, stream
+    def voice(name, written):
+        part = stream.Part(); part.partName = name
+        for bar in written:
+            m = stream.Measure(); m.append(meter.TimeSignature('4/4')) if not part.getElementsByClass('Measure') else None
+            for pitch, beats, word, syl in bar:
+                n = note.Rest(quarterLength=beats) if pitch is None else note.Note(pitch, quarterLength=beats)
+                if word:
+                    n.addLyric(word); n.lyrics[0].syllabic = syl
+                m.append(n)
+            part.append(m)
+        return part
+    s = stream.Score()
+    s.insert(0, voice('Soprano', [[('D5', 4, 'in', 'single')], [('E5', 4, 'cru', 'begin')], [('D5', 2, 'ce', 'end'), (None, 2, None, None)]]))
+    s.insert(0, voice('Alto', [[(None, 4, None, None)], [(None, 2, None, None), ('A4', 2, 'in', 'single')],
+                               [('B4', 1, 'cru', 'begin'), ('A4', 1, 'ce', 'end'), (None, 2, None, None)]]))
+    path = tmp_path / 'entry.musicxml'
+    s.write('musicxml', fp=str(path))
+    alto = pipeline.build_parts(path, tmp_path / 'entry.json', bpm=60, literal=True)['parts']['Alto']
+    sung = [(n[0], n[2]) for n in alto if n[0] is not None]
+    assert sung[0] == (69, 'in')                       # its entry, on its own word
+    assert [w for _, w in sung][1:] == ['cruce', 'cruce']
+
+
+def _violin_ending(tmp_path, bar, name, **kw):
+    """A one-violin score of a bar of crotchet As and then `bar` ([(pitch or None, quarters)]), read as the
+    command line reads it: the last note's (start, length) in quarters."""
+    from music21 import meter, note, stream
+    part = stream.Part(); part.partName = 'Violin'
+    for k, written in enumerate([[('A4', 1)] * 4, bar]):
+        m = stream.Measure()
+        if k == 0:
+            m.append(meter.TimeSignature('4/4'))
+        for pitch, q in written:
+            m.append(note.Rest(quarterLength=q) if pitch is None else note.Note(pitch, quarterLength=q))
+        part.append(m)
+    s = stream.Score(); s.insert(0, part)
+    path = tmp_path / f'{name}.musicxml'
+    s.write('musicxml', fp=str(path))
+    notes = pipeline.build_parts(path, tmp_path / f'{name}.json', bpm=60, **kw)['strings']['Violin']['notes']
+    return notes[-1][0], notes[-1][1]
+
+
+def test_a_pieces_last_note_is_held_into_the_rest_after_it_up_to_a_beat(tmp_path):
+    """Players let a piece's last note sound rather than stop it on its written value (the Preludio's closing
+    quaver): it takes the rest after it, but no more than a beat of it."""
+    quaver_then_rest = [('A4', 1), ('A4', 1), ('A4', 1), ('E5', 0.5), (None, 0.5)]
+    start, held = _violin_ending(tmp_path, quaver_then_rest, 'quaver')
+    assert start == pytest.approx(7.0) and held == pytest.approx(1.0)               # a crotchet: to the bar's end
+    long_rest = [('E5', 0.5), (None, 3.5)]
+    assert _violin_ending(tmp_path, long_rest, 'long')[1] == pytest.approx(1.5)      # a beat more, not to the end
+    to_the_line = [('A4', 1), ('A4', 1), ('E5', 2)]
+    assert _violin_ending(tmp_path, to_the_line, 'line')[1] == pytest.approx(2.0)    # nothing after it: as written
+    assert _violin_ending(tmp_path, long_rest, 'literal', literal=True)[1] == pytest.approx(0.5)   # as written
+
+
 def test_transpose_moves_every_part(score, tmp_path):
     plain = pipeline.build_parts(score, tmp_path / 'a.json', bpm=72, literal=True)
     lower = pipeline.build_parts(score, tmp_path / 'b.json', bpm=72, literal=True, transpose=-2)

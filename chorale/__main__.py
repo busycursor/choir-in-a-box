@@ -10,10 +10,10 @@ seconds (entries, timing, balance, dynamics, accompaniment), to hear before a lo
 --literal sings the score exactly as written, rather than as a chorale is sung (timing.py).
 --stop=<bar>.<beat> brings everyone to a close together there (a canon that would go round forever).
 --transpose=N moves the whole piece N semitones (-2: a tone down), for a top no voice can reach.
-Mixing: [--venue=small_church|church|large_church|larger_church] [--audience[=0.35]]
-        [--applause=applause|applause_hesitant|applause_finale] [--conductor[="his line"]] [--seed=N]
+Mixing: [--venue=small_church|church|large_church|larger_church|theatre] [--audience[=0.35]]
+        [--applause=applause|applause_hesitant|applause_finale|none] [--before=5 seconds of the hall before the first note] [--conductor[="his line"]] [--seed=N]
 --mix-only remixes an existing render (no singing) with new mixing options.
-Accompaniment: [--accompaniment=organ|harpsichord|piano] [--accompaniment-style=written|continuo|doubling] [--organ-style=baroque|french_romantic]
+Accompaniment: [--accompaniment=organ|harpsichord|piano] [--accompaniment-style=written|continuo|doubling|bass] [--accompaniment-db=0 louder or quieter than usual, dB] [--organ-style=baroque|french_romantic]
         [--registration=continuo|continuo_bright|chorale|soft|plenum|reed]  (organ: one registration throughout,
         instead of changing by section)
 Strings: a score's string parts (violins, violas, cellos, double bass, by their names) are played as written by
@@ -21,8 +21,9 @@ Strings: a score's string parts (violins, violas, cellos, double bass, by their 
         (1 with a quartet, 3 with a full choir); [--strings-skill=N] how well they play (default --skill, else 1.0:
         lower drifts and miscounts rests, shifts late, plays out of tune and stays there, squeaks, scratches,
         breaks, near 0 drops the bow), one part by its name: --strings-skill=0.9,Viola=0.2.
-        [--strings-renderer=guide|neural] heard through sampled strings (the default) or the trained string
-        renderer (string_net/: needs engine/strings, trained as in the README).
+        [--strings-renderer=guide|neural|<a plugin's>] heard through sampled strings (the default), the trained string
+        renderer (string_net/: needs engine/strings, trained as in the README), or a renderer a plugin in plugins/
+        gives (the kinds it doesn't play stay sampled).
 Skill: [--choir-skill=1.0] [--accompaniment-skill=1.0] [--skill=N sets both]  (1 the default, 0.6 competent.
         The accompanist: higher ornaments more, lower makes mistakes, very low breaks down and finds its way back.
         The choir: lower goes pitchy, then wrong and hunted-for notes, mispronunciation and missed cues, then losing
@@ -71,9 +72,15 @@ def sing(ref: str, opt: dict, dry: bool, flags: frozenset = frozenset()) -> Path
         print(f'  sitting out: {line}')
     if dry:
         return out
+    if parts.get('strings'):
+        from chorale import strings
+        strings.renderer_of(opt.get('strings-renderer', 'guide'))   # one that isn't there stops here, before singing
     if 'mix-only' not in flags:
         opt = {**opt, 'choir-skill': opt.get('choir-skill', opt.get('skill', '1'))}
-        sing_it(out, parts, cast, singers, sitting_out, id, score, bpm, opt, flags)
+        if parts['parts']:
+            sing_it(out, parts, cast, singers, sitting_out, id, score, bpm, opt, flags)
+        else:
+            played_only(out, parts, id, score, bpm, opt, flags)
     from chorale.finish import finish
     from chorale import audience, conductor
     live = None if 'audience' not in opt and 'audience' not in flags else float(opt.get('audience', audience.LIVELY))
@@ -85,7 +92,39 @@ def sing(ref: str, opt: dict, dry: bool, flags: frozenset = frozenset()) -> Path
                   opt.get('accompaniment'), opt.get('accompaniment-style'), opt.get('registration'),
                   float(opt.get('accompaniment-skill', opt.get('skill', 1.0))), opt.get('organ-style'),
                   int(opt.get('strings', 1 if opt.get('choir', 'full') == 'quartet' else 3)),
-                  opt.get('strings-skill', opt.get('skill', '1.0')), opt.get('strings-renderer', 'guide'))
+                  opt.get('strings-skill', opt.get('skill', '1.0')), opt.get('strings-renderer', 'guide'),
+                  float(opt['before']) if 'before' in opt else None, float(opt.get('accompaniment-db', 0)))
+
+
+def played_only(out, parts, id, score, bpm, opt, flags=frozenset()):
+    """A score nobody sings (an instrumental piece): nothing is sung, and the render is its instruments alone (its
+    string parts, and an accompaniment if asked), mixed as any render is. What a sung render records is recorded:
+    where the score starts in the audio, the ensemble's plan, and what it was made with."""
+    from chorale import ensemble
+    from chorale.sing_parts import LEAD_IN
+    seed = int(opt.get('seed', 0))
+    playing = float(opt.get('accompaniment-skill', opt.get('skill', 1.0))) if opt.get('accompaniment') else None
+    phrases = [(a + LEAD_IN, b + LEAD_IN) for a, b in parts.get('phrases') or []]
+    # players alone fall apart as a choir does: an ensemble as poor as a choir that cannot recover (its weakest
+    # string part's skill) falls apart for good partway through, and the accompanist answers that as it would a choir
+    from chorale import choir_skill, strings
+    import numpy as np
+    weakest = min(strings.skills(opt.get('strings-skill', opt.get('skill', '1.0')), list(parts.get('strings', {}))).values(),
+                  default=1.0)
+    falls = []
+    if weakest < choir_skill.UNRECOVERABLE_BELOW and phrases:
+        begin, end = phrases[0][0], phrases[-1][1]
+        at = begin + (end - begin) * np.random.default_rng(np.random.SeedSequence([seed, 77])).uniform(*choir_skill.FALLS_APART)
+        falls = [{'fall': float(at), 'final': True, 'cues': [], 'order': []}]
+    together = ensemble.plan(1.0, playing, phrases, [], seed, 60 / parts['bpm'], sung=falls)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'plan.json').write_text(json.dumps(together, indent=1) + '\n')
+    (out / 'parts.json').write_text(json.dumps({**parts, 'lead_in': LEAD_IN}, ensure_ascii=False))
+    (out / 'render.json').write_text(json.dumps({
+        'id': id, 'score': str(score.resolve().relative_to(voices.ROOT.resolve())) if score.resolve().is_relative_to(voices.ROOT.resolve()) else str(score),
+        'bpm': bpm, 'lang': parts['lang'], 'choir': 'none', 'voices': {}, 'sitting_out': [], 'shifts': {}, 'git': git_hash(),
+        'options': {k: opt[k] for k in ('stop', 'transpose') if k in opt} | ({'literal': True} if 'literal' in flags else {})},
+        indent=1) + '\n')
 
 
 def sing_it(out, parts, cast, singers, sitting_out, id, score, bpm, opt, flags=frozenset()):

@@ -423,24 +423,32 @@ class Played:
     mute: str = 'none'             # features.MUTES
 
 
+UNDER_LEVEL = 0.15           # how far under its written dynamic a part plays where it accompanies (about 5 dB)
+
+
 def _levels(parts: dict, key: str, offs: list[float]) -> list[float]:
     from chorale import expression
     shape = expression.of(parts, [key])
     marks = parts.get('marks', {}).get(key, {})
     dyn_q = [q for q, _ in marks.get('dynamics', [])]
     quiet = [q for q, w in marks.get('words', []) if any(w.startswith(x) for x in QUIET_WORDS)]
+    # where the part accompanies (the score reader's reading of the ensemble: tutti.under), it plays under the line
+    beneath = parts.get('strings', {}).get(key, {}).get('under', [])
     out = []
     for o in offs:
         last_dyn = max([q for q in dyn_q if q <= o + 1e-6], default=-1.0)
         hushed = any(last_dyn < q <= o + 1e-6 for q in quiet)
-        out.append((min(shape.level(o), expression.LEVEL['p']) if hushed else shape.level(o)) + shape.accent(o))
+        level = (min(shape.level(o), expression.LEVEL['p']) if hushed else shape.level(o)) + shape.accent(o)
+        out.append(level - (UNDER_LEVEL if any(a - 1e-6 <= o < b - 1e-6 for a, b in beneath) else 0.0))
     return out
 
 
-def chord_shape(pitches: list[int], kind: str, skill: float = 1.0) -> dict | None:
+def chord_shape(pitches: list[int], kind: str, skill: float = 1.0, held: float = 0.0) -> dict | None:
     """How the hand stops a chord to play a figure over it: each note on its own string, the strings neighbours, the
     stopped notes within the hand; of those, the lowest on the neck (HIGH_MM), a note above a lower one's string
-    preferred (an open string under a stopped one is fine). None if the hand can't hold it."""
+    preferred (an open string under a stopped one is fine). A chord held for `held` seconds, long enough for
+    vibrato to be heard, keeps its two top notes (the ones that are sustained) off open strings where the hand can
+    stop them instead: an open string can't vibrate. None if the hand can't hold it."""
     import itertools
     inst = INSTRUMENTS[kind]
     ps, best = sorted(set(pitches)), None
@@ -456,6 +464,8 @@ def chord_shape(pitches: list[int], kind: str, skill: float = 1.0) -> dict | Non
         crossed = sum(1 for i in range(len(ps)) for j in range(i + 1, len(ps)) if strs[i] > strs[j])
         cost = sum(HIGH_MM * finger_mm(kind, p) for p in semis) + CROSS_MM * crossed \
             + STRETCH_MM * max(0, (max(stopped) - min(stopped) if stopped else 0) - HAND_SPAN - 1)
+        if held > OPEN_HELD_S:
+            cost += OPEN_MM * sum(1 for p in semis[-2:] if p == 0)
         if best is None or cost < best[0]:
             best = (cost, dict(zip(ps, strs)))
     return best[1] if best else None
@@ -567,8 +577,69 @@ def arpeggios(notes: list, slurs: list, words: list) -> tuple[list, list, dict]:
     return sorted(notes, key=lambda n: (n[0], n[2])), sorted(slurs), shape
 
 
-def perform(parts: dict, key: str, player: int, players: int, skill: float, seed: int) -> list[Played]:
-    """How player `player` (0, 1, ...) of a section of `players` plays string part `key` (parts['strings'])."""
+HEAR_APART_S = 0.03         # parts this far apart are heard as apart (about where two onsets stop being one)
+LOST_BEATS = 0.5            # a part further than this from the beat is lost, not leading: nobody follows it
+
+
+def off_the_beat(parts: dict, others: list) -> list:
+    """What a player hears of the rest of the ensemble: for each other part given (its notes as played), where its
+    notes fell against the beat, as (written time s, seconds late), in time order."""
+    from chorale.accompany import clock
+    at = clock(parts)
+    out = []
+    for played in others:
+        rows = sorted((at(p.at_q, p.at_q)[0], p.start - at(p.at_q, p.at_q)[0]) for p in played if p.voice == 0)
+        if rows:
+            out.append(rows)
+    return out
+
+
+def heard_late(heard_parts: list, t: float, beat: float) -> float:
+    """How late the ensemble is heard to be at written time t (s; negative, early): the middle one of the other
+    parts' notes nearest t (within a beat of it), a part more than LOST_BEATS of a beat out left aside as lost. 0
+    unless that is more than HEAR_APART_S: players so close are together, and each keeps to the beat."""
+    import bisect
+    devs = []
+    for rows in heard_parts:
+        k = bisect.bisect_left(rows, (t, -1e9))
+        near = [rows[j] for j in (k - 1, k) if 0 <= j < len(rows) and abs(rows[j][0] - t) <= beat]
+        if near:
+            d = min(near, key=lambda r: abs(r[0] - t))[1]
+            if abs(d) <= LOST_BEATS * beat:
+                devs.append(d)
+    if not devs:
+        return 0.0
+    devs.sort()
+    mid = devs[len(devs) // 2] if len(devs) % 2 else 0.5 * (devs[len(devs) // 2 - 1] + devs[len(devs) // 2])
+    return mid if abs(mid) > HEAR_APART_S else 0.0
+
+
+def through(played: list, falls: list, skill: float, beat: float, carries_on: float, who: str = '') -> list:
+    """A string player through the ensemble's collapses (ensemble.plan's 'choir': each a fall, and the cue it comes
+    back at, or 'final'): a player as good as `carries_on` plays straight on; a weaker one plays on a few beats
+    (more the better they are), stops, and comes back in at the cue; after a final collapse they stop for good.
+    `who` (a name for the player): nobody gives up at the same moment as another, some sooner and some later
+    (from a third of that time to nearly twice it, by who they are)."""
+    import zlib
+    if not falls or skill >= carries_on:
+        return played
+    own = 0.3 + 1.4 * (zlib.crc32(who.encode()) % 1000) / 1000 if who else 1.0
+    out = played
+    for c in falls:
+        stop = c['fall'] + (1 + 4 * skill) * beat * own
+        back = float('inf') if c.get('final') else c['cue']
+        out = [p for p in out if not (stop <= p.start < back)]
+    return out
+
+
+def perform(parts: dict, key: str, player: int, players: int, skill: float, seed: int, others: list | None = None,
+            own_levels: bool = False) -> list[Played]:
+    """How player `player` (0, 1, ...) of a section of `players` plays string part `key` (parts['strings']).
+    `others`: the other parts already played (each its first player's notes), which this part's first player hears
+    beside the beat: where they are audibly off it together (heard_late), that is where the beat is heard to be.
+    `own_levels`: heard through instruments whose bow and strings make their own differences in loudness (each
+    string's, the bow's speed and place on it): the loudness asked of each note is then what the score and the
+    phrasing ask, without them; for sampled strings they are added here."""
     import zlib
     import numpy as np
     from chorale.accompany import clock
@@ -624,16 +695,19 @@ def perform(parts: dict, key: str, player: int, players: int, skill: float, seed
     # the D, not the open E with a string between them)
     for i, ((o, b, *_), mm) in enumerate(zip(notes, midis)):
         if chorded[i] and held_on[i] is None:
-            held_on[i] = (chord_shape(chords[round(o, 4)] + [mm], kind, sk) or {}).get(mm)
+            held_on[i] = (chord_shape(chords[round(o, 4)] + [mm], kind, sk, held=w_end[i] - w_start[i]) or {}).get(mm)
     fingers = finger(midis, slur_of, kind, [e - s for s, e in zip(w_start, w_end)], hands=True, known=lim.known,
                      chorded=chorded, strings=held_on)
 
     # what this player hears: the beat, or their section's first player as played
+    beat = 60 / parts['bpm']
     heard = list(w_start)
     if player > 0:
-        lead = {round(x.at_q, 4): x.start for x in perform(parts, key, 0, players, skill, seed)}
+        lead = {round(x.at_q, 4): x.start for x in perform(parts, key, 0, players, skill, seed, others, own_levels)}
         heard = [lead.get(round(o, 4), w) + FOLLOW_S for o, w in zip(offs, w_start)]
-    beat = 60 / parts['bpm']
+    elif others:
+        around = off_the_beat(parts, others)
+        heard = [w + heard_late(around, w, beat) for w in w_start]
     pace_sd = PACE_SD[0] + (PACE_SD[1] - PACE_SD[0]) * (1 - sk)
     listen = LISTEN[0] + (LISTEN[1] - LISTEN[0]) * sk
 
@@ -845,8 +919,9 @@ def perform(parts: dict, key: str, player: int, players: int, skill: float, seed
         seg = frac * (st.inner + 1)   # a long stroke's hidden bow changes turn the bow back each time
         back = np.floor(seg) % 2 == 1
         where = frm + (to - frm) * np.where(back, 1 - seg % 1, seg % 1)
-        level += (1 - even) * (SPEED_DB * np.log2(speed / ref_speed) - TIP_DB * (where - 0.5)) / LEVEL_DB
-        level += STRING_DB[kind][s] * (1 + STRING_UNEVEN * (1 - sk)) / LEVEL_DB
+        if not own_levels:
+            level += (1 - even) * (SPEED_DB * np.log2(speed / ref_speed) - TIP_DB * (where - 0.5)) / LEVEL_DB
+            level += STRING_DB[kind][s] * (1 + STRING_UNEVEN * (1 - sk)) / LEVEL_DB
         if nxt is not None and nxt['new']:   # the bow slows to turn
             level += BOW_CHANGE_LEVEL * np.clip(1 - (end - start - t) / BOW_CHANGE_S, 0, 1)
         if st.inner:   # bow changes inside a long stroke, as audible as the player's control lets them be
@@ -997,6 +1072,14 @@ def chord_stops(played: list, under: dict, kind: str, lim) -> list:
             n = max(2, int(round((end - start) * CURVE_HZ)))
             t = np.linspace(0, len(x.cents) - 1, n)
             cents = np.interp(t, np.arange(len(x.cents)), x.cents) if held else np.full(n, float(x.cents[0]))
+            if held and p > 0 and x.midi == inst.open[x.string] and end - start >= VIBRATO_AFTER_S + VIBRATO_MIN_S \
+                    and lim.skill >= VIBRATO_FROM:
+                # under an open string, which can't vibrate, the stopped note held with it has the hand's vibrato
+                # to itself (the top's own curve is flat)
+                rate, width = VIBRATO[kind]
+                secs = np.arange(n) / CURVE_HZ
+                come_in = np.clip((secs - VIBRATO_AFTER_S) / VIBRATO_IN_S, 0, 1)
+                cents = cents + width * (0.7 + 0.6 * float(np.median(x.level))) * come_in * np.sin(2 * np.pi * rate * secs)
             # rolled in before the top: the chord's own sound, at the level its top settles to, not the attack's dip
             level = (np.interp(t, np.arange(len(x.level)), x.level) if held else np.full(n, float(np.median(x.level))))
             pos = None if x.bow_pos is None else (np.interp(t, np.arange(len(x.bow_pos)), x.bow_pos) if held

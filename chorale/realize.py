@@ -50,6 +50,8 @@ def chords_from_voices(parts: dict, beat_q: float = 1.0) -> list[Chord]:
     beat where the harmony over a held bass changes."""
     ev = parts['events']
     sung = [p for p in parts.get('sung', ev) if p in ev]
+    if not sung:
+        return chords_from_players(parts)
     bass_name = sung[-1]
     top_name = sung[0]
     fermatas = set(round(q, 4) for q in parts.get('fermatas_q', []))
@@ -70,6 +72,43 @@ def chords_from_voices(parts: dict, beat_q: float = 1.0) -> list[Chord]:
             cadence = round(q, 4) in fermatas or abs(q_end - end_q) < 1e-6
             prev = Chord(q, q_end, bass, pcs, melody, cadence)
             out.append(prev)
+    return out
+
+
+def chords_from_players(parts: dict) -> list[Chord]:
+    """An instrumental piece's chords, with no figures and nobody singing: what its players sound over the continuo's
+    bass, heard once each half bar (an upbeat first, by itself), as a continuo player with no figures hears the
+    harmony in the ensemble. A running bass is not a chord a note: the bass of each half bar is the note sounding
+    as it begins (or the first in it, after a rest). The chord lasts as long as the bass goes on sounding from
+    there, to the half bar's end at most: where the bass rests the continuo rests, both hands (a bass that plays one
+    beat and stops has a chord of one beat, and one that comes in on the second beat has its chord from there)."""
+    ev = parts['events']
+    bass_name = parts.get('continuo') if parts.get('continuo') in ev else list(ev)[-1]
+    others = [n for n in ev if n != bass_name]
+    bar_q = parts['timing']['bar_q']
+    end_q = max(off + beats for evs in ev.values() for off, beats, _ in evs)
+    pickup = float(parts.get('pickup_q', 0.0))
+    points = ([0.0] if pickup > 1e-6 else []) + [float(q) for q in np.arange(pickup, end_q - 1e-6, bar_q / 2)]
+    out = []
+    for i, q in enumerate(points):
+        q_end = points[i + 1] if i + 1 < len(points) else end_q
+        bass, a = _sounding(ev[bass_name], q), q
+        if bass is None:
+            a, bass = next(((off, m) for off, beats, m in ev[bass_name] if q < off < q_end - 1e-6), (q, None))
+        if bass is None:
+            continue          # the continuo rests through this half bar
+        b = a                 # how long the bass goes on from there without a rest
+        for off, beats, _ in ev[bass_name]:
+            if off <= b + 1e-6 < off + beats:
+                b = off + beats
+        b = min(b, q_end)
+        pcs = frozenset(m % 12 for name in ev if (m := _sounding(ev[name], a)) is not None)
+        melody = next((m for name in others if (m := _sounding(ev[name], a)) is not None), None)
+        last = i + 1 == len(points)
+        if out and abs(out[-1].end_q - a) < 1e-6 and out[-1].bass == bass and out[-1].pcs == pcs and not last:
+            out[-1] = Chord(out[-1].start_q, b, bass, pcs, out[-1].melody, False)
+        else:
+            out.append(Chord(a, b, bass, pcs, melody, last))
     return out
 
 

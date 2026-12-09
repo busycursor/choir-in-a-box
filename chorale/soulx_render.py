@@ -171,17 +171,24 @@ def serve(path, idle_s):
                 conn, _ = server.accept()
             except socket.timeout:
                 break
-            with conn, conn.makefile('r') as rd, conn.makefile('w') as wr:
-                asked = rd.readline().strip()
-                if asked == '\x00quit':   # a server for newer code has started
-                    break
-                try:
-                    with contextlib.redirect_stdout(wr):
-                        main(asked, loaded)
-                    wr.write('\x00done\n')
-                except Exception:
-                    wr.write(traceback.format_exc() + '\x00failed\n')
-                wr.flush()
+            # a render stopped while its job is being sung leaves nobody to send the end to: that job ends there,
+            # and the server goes on to the next one (it used to fall over, taking the next render's job with it)
+            try:
+                with conn, conn.makefile('r') as rd, conn.makefile('w') as wr:
+                    asked = rd.readline().strip()
+                    if asked == '\x00quit':   # a server for newer code has started
+                        break
+                    try:
+                        with contextlib.redirect_stdout(wr):
+                            main(asked, loaded)
+                        wr.write('\x00done\n')
+                    except (BrokenPipeError, ConnectionResetError):
+                        raise
+                    except Exception:
+                        wr.write(traceback.format_exc() + '\x00failed\n')
+                    wr.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                print('the render that asked has gone; its job ends here', file=sys.__stderr__, flush=True)
     finally:
         server.close()
         if os.path.exists(path): os.unlink(path)

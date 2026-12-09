@@ -79,3 +79,33 @@ def test_harpsichord_chords_are_rolled(parts):
     notes = [n for n in accompany.notes_for(parts, 'harpsichord', seed=0, score_key='g minor') if n.voice == 'rh']
     starts = sorted({round(n.start, 3) for n in notes})
     assert len(starts) > len(notes) * 0.6            # a chord's notes start one after another, not together
+
+
+def test_a_crushed_note_is_only_struck_in_a_chord_of_three_or_more():
+    import numpy as np
+    from chorale import accompany, realize
+
+    class Always:                       # every chance taken: every ornament that may be played is
+        def random(self): return 0.0
+        def uniform(self, a, b): return a
+        def integers(self, *a, **k): return 0
+        def choice(self, x): return x[0]
+        def normal(self, *a, **k): return 0.0
+
+    at = lambda a, b: (a, b)
+    bare = [realize.Chord(0.0, 0.5, 43, frozenset({7}), 67)]
+    full = [realize.Chord(0.0, 0.5, 43, frozenset({7, 11, 2}), 74)]
+    crushed = lambda chords, voicing: [n for n in accompany.harpsichord_figuration(chords, [voicing], at, Always(), [0, 2, 4, 6, 7, 9, 11])
+                                       if n.end - n.start < 0.07 and n.midi % 12 not in chords[0].pcs]
+    assert crushed(bare, (67,)) == []
+    assert crushed(full, (62, 67, 71)) != []
+
+
+def test_the_bass_style_plays_the_continuo_line_alone_as_written():
+    from chorale import accompany
+    parts = {'events': {'Violino': [[0.0, 2.0, 76], [2.0, 2.0, 74]], 'Continuo': [[0.0, 1.0, 43], [2.0, 2.0, 50]]},
+             'continuo': 'Continuo', 'sung': [], 'bpm': 60.0, 'lead_in': 0.5,
+             'timing': {'bpm': 60.0, 'bar_q': 4.0, 'total_q': 4.0, 'intro_bars': 0, 'rubato': False, 'holds': {},
+                        'entry_q': 0.0, 'swing': False, 'fermatas': [], 'slowings': []}}
+    notes = accompany.notes_for(parts, 'harpsichord', 'bass')
+    assert [(n.midi, round(n.start, 3), round(n.end, 3), n.voice) for n in notes] == [(43, 0.5, 1.5, 'lh'), (50, 2.5, 4.5, 'lh')]
